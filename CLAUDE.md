@@ -108,6 +108,19 @@ so anything on the server that git never tracked (`vendor/`, `.env`,
 re-run: the current revision only advances on success, so the retry
 uploads the same range again.
 
+**Exclude patterns** (relative to the shipped root, an excluded path is
+never uploaded and never deleted): `dir/` = that root-level directory and
+everything under it; a pattern without `/` (`*.log`, `.env`) matches a
+file or directory name at any depth; a pattern with `/` is anchored at the
+root and also covers everything under what it matches. `*` and `?` stay
+within one path segment, `**` crosses segments.
+
+**Git host keys.** The host key rule above is about deploy targets. git
+over SSH (fetching the repo) also checks the git host's key: ferry keeps
+its own `<data_dir>/known_hosts`, seeded with github.com's published
+ed25519 key; any other git host is pinned on first contact
+(`StrictHostKeyChecking=accept-new`) and refused if its key changes later.
+
 **Rollback** = deploy an older revision through the same pipeline (git
 diff works in either direction). Docs must say plainly that this does not
 reverse database migrations.
@@ -233,7 +246,8 @@ are logged on the deployment, never fail it.
 
 `<data_dir>/ferry.db` (setup, private keys, deployments, steps, tokens as
 hashes), `<data_dir>/repos/<project>.git` (bare mirrors, re-creatable),
-`<data_dir>/logs/<deployment-id>.log`, `<data_dir>/work/` (temp, wiped).
+`<data_dir>/logs/<deployment-id>.log`, `<data_dir>/known_hosts` (pinned git
+host keys), `<data_dir>/work/` (temp, wiped).
 Backup = copy `ferry.db` + `logs/`. README must say `ferry.db` contains
 private keys: back it up like a secret, file mode 0600.
 

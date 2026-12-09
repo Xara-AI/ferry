@@ -233,6 +233,7 @@ func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, command string)
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = s.Root
+	cmd.Stdin = ch
 	cmd.Stdout = ch
 	cmd.Stderr = ch.Stderr()
 	if err := cmd.Run(); err != nil {
