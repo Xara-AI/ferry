@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"time"
 )
@@ -95,4 +97,14 @@ func scanToken(sc interface{ Scan(...any) error }) (*Token, error) {
 	}
 	tok.CreatedAt, tok.LastUsedAt = parseTime(created), parseTime(used)
 	return &tok, nil
+}
+
+// NewSecret returns a random URL-safe string with the given prefix, for API
+// tokens ("ferry_") and webhook secrets.
+func NewSecret(prefix string) string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand failed: " + err.Error())
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }

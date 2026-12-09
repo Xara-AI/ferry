@@ -236,6 +236,39 @@ POST   /v1/hooks/github/{p}
 Cancel is honored between steps or between files during transfer, never
 mid-command; a cancelled deploy is recorded like a failed one.
 
+API decisions (M7):
+
+- **Generated webhook secrets are shown once.** ferry generates the GitHub
+  webhook secret, and the operator has to paste it into GitHub, so the
+  `POST /v1/projects` response carries it in full exactly once (like an
+  API token), and `POST /v1/projects/{p}/webhook-secret/rotate` (admin,
+  added) issues a new one the same way. Everywhere else it is `****`. A
+  secret set through PATCH is never echoed back. Notification URLs are
+  always masked.
+- Scopes: `/healthz` needs no token; every other GET needs `read`;
+  deploy, preview and cancel need `operate` (preview fetches the repo);
+  connection tests, host key confirmation and all other writes need
+  `admin`.
+- Validation errors are HTTP 422; malformed JSON and unknown fields are
+  400 (strict decoding, so a UI typo never silently does nothing); name
+  clashes and "busy" refusals are 409. Project and server names are
+  `[a-z0-9][a-z0-9._-]{0,62}` since they appear in URLs.
+- Changing a server's host or port forgets its confirmed host key.
+  Deploying a server whose key is not confirmed is refused up front (409),
+  and the pipeline enforces it again.
+- Deleting or renaming a project, deleting a server or rotating its key is
+  refused while one of its deployments is queued or running.
+- The GitHub hook deploys exactly the pushed commit (`after`), answers
+  `ping`, ignores other events and branch deletions, skips servers whose
+  host key is not confirmed (reported in the response), and gives the
+  same 401 for an unknown project as for a bad signature.
+- `GET /v1/deployments/{id}/log?after=N` returns `{data, next, finished}`
+  (up to 64 KiB per call); tail by polling with `next` until `finished`
+  and a read comes back empty. List endpoints return `next_before` when a
+  page is full.
+- Command `timeout` is in seconds (0 = 600).
+- CLI extras: `ferry deploy --follow`, `ferry list --server`.
+
 Command lists (build, before, after) are ordered arrays of
 `{name, run, timeout}` set as a whole via PATCH, not individually.
 

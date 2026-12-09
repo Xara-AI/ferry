@@ -53,6 +53,11 @@ func RunWithIO(args []string, stdout, stderr io.Writer) int {
 
 func commands() map[string]subcommand {
 	return map[string]subcommand{
+		"serve":   runServe,
+		"token":   runToken,
+		"deploy":  runDeploy,
+		"list":    runList,
+		"log":     runLog,
 		"version": runVersion,
 	}
 }
@@ -64,7 +69,14 @@ Usage:
   ferry <command> [flags]
 
 Commands:
+  serve    Run the daemon: HTTP API, GitHub webhook, deploy workers
+  token    Create, list or revoke API tokens (writes the database directly)
+  deploy   Queue a deployment (via the API)
+  list     List recent deployments (via the API)
+  log      Print or follow a deployment log (via the API)
   version  Print the ferry version
+
+deploy, list and log talk to a running ferry: set FERRY_URL and FERRY_TOKEN.
 
 Run "ferry <command> -h" for flags on a specific command.
 `)
