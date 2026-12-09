@@ -397,3 +397,27 @@ func TestTokens(t *testing.T) {
 		t.Errorf("tokens after revoke = %d", len(list))
 	}
 }
+
+func TestSecretValues(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	p := &Project{Name: "p", RepoURL: "https://bot:ghp_repotoken@github.com/o/r.git", DeployKeyPrivate: fakeKey, WebhookSecret: "whsec_project"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	n := &Notification{URL: "https://discord.com/api/webhooks/123/AbCdEfGhIjKlMnOpQrSt", Format: "discord", Enabled: true}
+	if err := s.CreateNotification(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SecretValues(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"whsec_project": true, "ghp_repotoken": true, n.URL: true, "AbCdEfGhIjKlMnOpQrSt": true}
+	for _, v := range got {
+		delete(want, v)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing secrets: %v", want)
+	}
+}

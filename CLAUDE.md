@@ -65,9 +65,15 @@ Mirrors what DeployHQ does today, step for step, so the switch is boring:
 
 1. **queue**: wait for the server's lock and a global slot.
 2. **notify started** (`deployment.started`).
-3. **preflight**: repo reachable, start/end revisions exist, SSH connection
-   works, host key matches the confirmed one. Fail before touching anything.
-4. **fetch**: one bare mirror per project in the data dir, `git fetch`.
+3. **preflight**: repo reachable (`git ls-remote` with the deploy key),
+   SSH connection works, host key matches the confirmed one. Fail before
+   touching anything.
+4. **fetch**: one bare mirror per project in the data dir, `git fetch`;
+   then the end revision is resolved to a commit and the start revision
+   (the server's current one) must exist. Revisions are checked here, not
+   in preflight, because they can only be checked after a fetch; this is
+   still before anything touches the server. A missing start revision
+   (rewritten history) fails with a hint to set it by hand.
 5. **checkout**: clean worktree at the end revision in a per-deploy
    workspace.
 6. **build** (optional): project build commands, sequential, `sh -c` in the
@@ -83,6 +89,28 @@ Mirrors what DeployHQ does today, step for step, so the switch is boring:
 SSH commands run with `LC_ALL`/`LANG` set to `C.UTF-8` by default
 (configurable per server), which silences the perl locale warnings cPanel
 hosts print.
+
+Run-time details (decided while building, M6):
+
+- Every deployment records all ten steps; optional steps with nothing to
+  do are `skipped`, steps after a failure are `skipped`, and `finish`
+  always runs (workspace cleanup, notification, retention pruning).
+- SSH commands run from the login's home directory, not `remote_path`
+  (DeployHQ behaves the same, and Xara's commands say
+  `php public_html/bin/console ...`). Each SSH step opens its own
+  connection, so a long build cannot leave an idle one to time out.
+- Build commands get `FERRY_PROJECT`, `FERRY_SERVER`, `FERRY_DEPLOYMENT_ID`,
+  `FERRY_REVISION` and `FERRY_PREVIOUS_REVISION` in their environment and
+  run in their own process group, so a timeout kills what they spawned.
+- Command timeouts are whole seconds; 0 means the default, 10 minutes.
+- A cancelled deployment is recorded as `failed` with `cancelled: true`.
+  Cancelling a queued one ends it immediately (failed at `queue`) and
+  sends no notification, since `deployment.started` never went out.
+- The deployment's start revision is read when it leaves the queue, so a
+  deploy queued behind another starts from what the first one deployed.
+- On startup, deployments left `running` by a previous process are marked
+  failed (the server may hold a partial transfer: deploy again), and
+  `queued` ones are queued again. `<data_dir>/work/` is wiped.
 
 ## Transfer
 
@@ -100,7 +128,15 @@ app lives flat in `public_html`):
 4. Each upload goes to a temp name in the same directory, then is renamed
    over the target, so PHP never reads a half-written file. Missing
    directories are created.
-5. Deletes run after all uploads succeed.
+5. Deletes run after all uploads succeed. A file that is already gone is
+   logged, not an error. Directories git emptied are left in place (they
+   may hold untracked files).
+6. Build output paths are relative to the shipped subdirectory, like every
+   other path; exclude patterns apply to them too.
+7. Uploaded files get mode 0755 if executable in git, else 0644; symlinks
+   are recreated as symlinks. Uploads run on a small worker pool (4). The
+   rename uses `posix-rename@openssh.com`, falling back to remove +
+   rename on servers without it.
 
 Safety comes from git itself: ferry only ever deletes files git deleted,
 so anything on the server that git never tracked (`vendor/`, `.env`,
