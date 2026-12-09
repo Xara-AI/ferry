@@ -311,6 +311,15 @@ end_revision, trigger, started_at, finished_at, duration_ms, failed_step}}`.
 `discord` wraps a one-line summary in `{"content": ...}`. Delivery failures
 are logged on the deployment, never fail it.
 
+Notification details (M8): a new notification subscribes to all three
+events unless told otherwise. Each delivery has a 10 s timeout and one
+retry on a network error, 5xx or 429 (not on other 4xx). Failure lines in
+the deployment log never contain the webhook URL. The `discord` body also
+sets `allowed_mentions: {parse: []}`, so commit text or errors can never
+ping anyone. `POST /v1/notifications/{id}/test` sends a sample with event
+`notification.test`, regardless of the notification's events and
+enabled flag, and reports `{ok, error}`.
+
 ## Data Dir
 
 `<data_dir>/ferry.db` (setup, private keys, deployments, steps, tokens as

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/gittest"
+	"github.com/Xara-AI/ferry/internal/notify"
 	"github.com/Xara-AI/ferry/internal/sshtest"
 	"github.com/Xara-AI/ferry/internal/store"
 )
@@ -413,6 +415,26 @@ func TestFullFlow(t *testing.T) {
 	}
 	a.must(204, store.ScopeAdmin, "DELETE", "/v1/projects/demo/servers/production", nil)
 	a.must(404, store.ScopeRead, "GET", "/v1/deployments/"+id, nil)
+}
+
+func TestNotificationTestEndpoint(t *testing.T) {
+	a := newAPI(t)
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	a.srv.Config.Handler = New(cfg, nil, a.st, a.mgr, notify.New(a.st, nil)).Handler()
+	var hits atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	t.Cleanup(hook.Close)
+	n := a.must(201, store.ScopeAdmin, "POST", "/v1/notifications", map[string]any{"url": hook.URL + "/x", "format": "generic"})
+	out := a.must(200, store.ScopeAdmin, "POST", "/v1/notifications/"+itoa64(n["id"].(float64))+"/test", nil)
+	if out["ok"] != true || hits.Load() != 1 {
+		t.Errorf("test = %v, hits %d", out, hits.Load())
+	}
+	n = a.must(201, store.ScopeAdmin, "POST", "/v1/notifications", map[string]any{"url": "http://127.0.0.1:1/y", "format": "discord"})
+	out = a.must(200, store.ScopeAdmin, "POST", "/v1/notifications/"+itoa64(n["id"].(float64))+"/test", nil)
+	if out["ok"] != false || out["error"] == "" {
+		t.Errorf("failing test = %v", out)
+	}
 }
 
 func TestVerifySignature(t *testing.T) {
