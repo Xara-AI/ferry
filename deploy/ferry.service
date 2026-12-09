@@ -1,0 +1,51 @@
+# Sample systemd unit for running `ferry serve` in an LXC container or any
+# bare Linux host. Install as /etc/systemd/system/ferry.service.
+#
+#   sudo useradd --system --home /var/lib/ferry --create-home ferry
+#   sudo cp ferry /usr/local/bin/ferry
+#   sudo mkdir -p /etc/ferry
+#   sudo cp ferry.example.yaml /etc/ferry/ferry.yaml   # then edit it
+#   sudo cp deploy/ferry.service /etc/systemd/system/ferry.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ferry
+#
+# data_dir in ferry.yaml should point at /var/lib/ferry (or wherever
+# StateDirectory below resolves to). That one directory is ferry's entire
+# state. It contains ferry.db, which holds private SSH keys: back it up like
+# a secret.
+#
+# ferry runs project build commands (composer, npm...) as this user, so
+# whatever toolchain they need must be installed on the host.
+
+[Unit]
+Description=ferry: git to SSH/SFTP deploy server
+Documentation=https://github.com/Xara-AI/ferry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ferry
+Group=ferry
+ExecStart=/usr/local/bin/ferry serve --config /etc/ferry/ferry.yaml
+Restart=on-failure
+RestartSec=5s
+
+# ferry handles SIGTERM gracefully: it stops accepting requests and lets
+# running deploys reach a safe point. Give it room before SIGKILL.
+TimeoutStopSec=60s
+
+StateDirectory=ferry
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ferry
+UMask=0077
+
+# Sandboxing: ferry needs no more than this to do its job.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ferry
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

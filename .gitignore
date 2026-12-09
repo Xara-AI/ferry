@@ -1,0 +1,7 @@
+.idea
+bin/
+dist/
+ferry-data/
+ferry.yaml
+*.db
+coverage.out

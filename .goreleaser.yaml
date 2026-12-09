@@ -1,0 +1,58 @@
+version: 2
+
+project_name: ferry
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: ferry
+    main: ./cmd/ferry
+    binary: ferry
+    env:
+      - CGO_ENABLED=0 # no CGO: modernc.org/sqlite is pure Go, keeps binaries static
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/Xara-AI/ferry/internal/version.Version={{ .Version }}
+      - -X github.com/Xara-AI/ferry/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/Xara-AI/ferry/internal/version.Date={{ .Date }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+      - goos: darwin
+        goarch: amd64
+
+archives:
+  - id: ferry
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^test:"
+      - "^ci:"
+      - "^docs:"
+
+release:
+  github:
+    owner: Xara-AI
+    name: ferry
