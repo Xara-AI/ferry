@@ -52,6 +52,19 @@ func (r *Repo) Write(path, content string) {
 	}
 }
 
+// Symlink creates a symlink at path pointing to target.
+func (r *Repo) Symlink(path, target string) {
+	r.t.Helper()
+	full := filepath.Join(r.Dir, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	_ = os.Remove(full)
+	if err := os.Symlink(target, full); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // Remove deletes a file.
 func (r *Repo) Remove(path string) {
 	r.t.Helper()

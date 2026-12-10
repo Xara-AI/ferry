@@ -18,13 +18,26 @@ import (
 
 // Config is the root ferry configuration, mirroring ferry.yaml.
 type Config struct {
-	DataDir      string `yaml:"data_dir"`
-	Listen       string `yaml:"listen"`
-	PublicURL    string `yaml:"public_url"`    // used to build the GitHub webhook URL shown in the API
-	LogLevel     string `yaml:"log_level"`     // debug|info|warn|error; structured JSON lines to stdout
-	Concurrency  int    `yaml:"concurrency"`   // deploys running at once, across all servers
-	LogRetention int    `yaml:"log_retention"` // deployments kept per server
-	Builds       Builds `yaml:"builds"`
+	DataDir      string   `yaml:"data_dir"`
+	Listen       string   `yaml:"listen"`
+	PublicURL    string   `yaml:"public_url"`    // used to build the GitHub webhook URL shown in the API
+	LogLevel     string   `yaml:"log_level"`     // debug|info|warn|error; structured JSON lines to stdout
+	Concurrency  int      `yaml:"concurrency"`   // deploys running at once, across all servers
+	LogRetention int      `yaml:"log_retention"` // deployments kept per server
+	Builds       Builds   `yaml:"builds"`
+	Transfer     Transfer `yaml:"transfer"`
+}
+
+// DefaultArchiveThreshold is the upload count from which a transfer ships
+// one archive instead of one SFTP upload per file.
+const DefaultArchiveThreshold = 200
+
+// Transfer configures how files are shipped.
+type Transfer struct {
+	// ArchiveThreshold: servers in transfer_mode auto get one tar.gz when
+	// a deployment uploads at least this many files. 0 disables archives
+	// for them (transfer_mode archive still uses one).
+	ArchiveThreshold int `yaml:"archive_threshold"`
 }
 
 // Build isolation modes.
@@ -58,6 +71,7 @@ func Default() *Config {
 			CPUs:         2,
 			Memory:       "2g",
 		},
+		Transfer: Transfer{ArchiveThreshold: DefaultArchiveThreshold},
 	}
 }
 
@@ -98,6 +112,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("concurrency must be > 0")
 	case c.LogRetention <= 0:
 		return fmt.Errorf("log_retention must be > 0")
+	case c.Transfer.ArchiveThreshold < 0:
+		return fmt.Errorf("transfer.archive_threshold must be >= 0 (0 disables archives)")
 	case !validLogLevels[c.LogLevel]:
 		return fmt.Errorf("log_level must be one of debug|info|warn|error, got %q", c.LogLevel)
 	}
@@ -143,6 +159,7 @@ func applyEnv(cfg *Config) error {
 			return err
 		}},
 		{"FERRY_BUILDS_MEMORY", func(v string) error { cfg.Builds.Memory = v; return nil }},
+		{"FERRY_TRANSFER_ARCHIVE_THRESHOLD", intSetter(&cfg.Transfer.ArchiveThreshold)},
 	}
 	for _, s := range specs {
 		v, ok := os.LookupEnv(s.key)

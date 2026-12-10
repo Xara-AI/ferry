@@ -3,7 +3,7 @@
 # variables (env vars always win: FERRY_DATA_DIR, FERRY_LISTEN,
 # FERRY_PUBLIC_URL, FERRY_LOG_LEVEL, FERRY_CONCURRENCY, FERRY_LOG_RETENTION,
 # FERRY_BUILDS_ISOLATION, FERRY_BUILDS_RUNTIME, FERRY_BUILDS_DEFAULT_IMAGE,
-# FERRY_BUILDS_CPUS, FERRY_BUILDS_MEMORY).
+# FERRY_BUILDS_CPUS, FERRY_BUILDS_MEMORY, FERRY_TRANSFER_ARCHIVE_THRESHOLD).
 #
 # This file only holds what has to exist before the API does. Projects,
 # servers, notifications and tokens all live in the database.
@@ -25,3 +25,10 @@ builds:
   default_image: "docker.io/library/php:8.3-cli" # projects can set their own build_image
   cpus: 2
   memory: 2g
+
+# How files are shipped. A server in transfer_mode auto (the default) gets
+# one tar.gz, extracted over SSH, when a deployment uploads at least
+# archive_threshold files; fewer go one by one over SFTP. 0 disables
+# archives for auto servers. See README, "Archive transfers".
+transfer:
+  archive_threshold: 200

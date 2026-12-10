@@ -270,6 +270,7 @@ variable.
 | `builds.default_image` | `FERRY_BUILDS_DEFAULT_IMAGE` | `docker.io/library/php:8.3-cli` | for projects without `build_image` |
 | `builds.cpus` | `FERRY_BUILDS_CPUS` | `2` | per build container |
 | `builds.memory` | `FERRY_BUILDS_MEMORY` | `2g` | per build container, e.g. `512m` |
+| `transfer.archive_threshold` | `FERRY_TRANSFER_ARCHIVE_THRESHOLD` | `200` | uploads from which an `auto` server gets one archive; `0` disables, see "Archive transfers" |
 
 ### Data directory and backups
 
@@ -411,6 +412,8 @@ A server:
   "before_commands": [],
   "after_commands": [{"name": "migrate", "run": "php public_html/bin/console doctrine:migrations:migrate --no-interaction", "timeout": 0}],
   "current_revision": "4f2c...", "transfer_strategy": "incremental", "locale": "C.UTF-8",
+  "transfer_mode": "auto",
+  "archive_probe": {"state": "ok", "error": "", "checked_at": "..."},
   "ssh_public_key": "ssh-ed25519 AAAA... ferry:site/production",
   "ssh_key_fingerprint": "SHA256:...",
   "host_key": {"state": "confirmed", "key": "ssh-ed25519 AAAA...", "fingerprint": "SHA256:..."},
@@ -439,6 +442,13 @@ A server:
   changing `host`, `port`, `user`, `remote_path` or `subdirectory`: the
   next deploy uploads every build output.
 - `transfer_strategy`: only `incremental` exists today.
+- `transfer_mode`: `auto` (default: one archive when a deployment uploads
+  at least `transfer.archive_threshold` files), `files` (always one SFTP
+  upload per file) or `archive` (an archive whenever there is anything to
+  upload). See "Archive transfers".
+- `archive_probe` (read only): whether the server can extract archives,
+  as last checked. `state` is `unknown` (never checked, or checked for
+  another `user`, `host` or `port`), `ok`, or `failed` with `error`.
 - `host_key.state` is `unknown` (never tested), `pending` (seen, not
   confirmed), `confirmed`, or `changed` (the server now presents a
   different key; `seen_key` and `seen_fingerprint` show it). Deploys need
@@ -709,9 +719,10 @@ Every deployment runs the same ten steps and records each one:
    - No current revision: the whole tree at the end revision is uploaded,
      nothing is deleted.
    - Build outputs: see below.
-   - Each file goes to a temp name in its own directory and is renamed over
-     the target (atomic `posix-rename`). Missing directories are created.
-     Executable bits and symlinks are kept.
+   - Uploads go one by one over SFTP, or as one archive (see "Archive
+     transfers"). Either way each file goes to a temp name and is renamed
+     over its target, so it appears whole. Missing directories are
+     created. Executable bits and symlinks are kept.
    - Deletes run only after every upload succeeded.
 9. **after_commands** over SSH (typically migrations, then a cache clear).
 10. **finish**: on success the server's current revision becomes the
@@ -727,6 +738,50 @@ ferry only deletes what git deleted, and build outputs a previous deploy
 shipped that the build no longer produces. Anything on the server that
 neither git nor a build put there is invisible to it, and survives every
 deploy.
+
+### Archive transfers
+
+One SFTP upload per file costs a round trip each, which is slow for
+thousands of small files (a first deploy, a new server, a big dependency
+update). So when a deployment has many files to upload, ferry sends them
+as one `tar.gz`:
+
+- **When.** `transfer_mode: auto` (the default) uses an archive when the
+  deployment uploads at least `transfer.archive_threshold` files (200; 0
+  turns this off). `archive` always does, `files` never does.
+- **How.** With `<root>` the server's `remote_path` and `<id>` random:
+  1. a `tar.gz` of exactly the files to upload (regular files, mode 0755
+     or 0644, relative paths only) is built on the ferry host and uploaded
+     over SFTP to `<root>/.ferry-<id>.tar.gz`, with a move script
+     `<root>/.ferry-<id>.sh` next to it (both mode 0600);
+  2. `cd <root> && mkdir -m 700 .ferry-<id>.d && tar -xpzf
+     .ferry-<id>.tar.gz -C .ferry-<id>.d` extracts it into a private
+     directory beside the live files;
+  3. `cd <root> && sh .ferry-<id>.sh` creates missing directories and
+     runs `mv -f -- .ferry-<id>.d/<path> <path>` for each file. On one
+     file system that is a rename, so every file appears whole, as with
+     per-file uploads. A target that is a directory stops it;
+  4. `cd <root> && rm -rf .ferry-<id>.d .ferry-<id>.tar.gz .ferry-<id>.sh`
+     runs whatever happened (a failure here is logged).
+
+  Symlinks are not put in the archive; they go one by one after it. Every
+  command runs like a before/after command (the server's `locale`, the
+  default 10 minute timeout), with every path shell-quoted.
+- **Probe and fallback.** Before the first archive to a server ferry runs
+  `tar --version && gzip --version && command -v mkdir && command -v mv &&
+  command -v rm`. A success is remembered until the server's `user`,
+  `host` or `port` changes; a failure is believed for 24 hours. If the
+  probe fails, or the archive cannot be built, uploaded, extracted or moved,
+  the transfer logs why and uploads the files one by one instead. A host
+  without `tar` deploys as before; an archive problem alone never fails a
+  deployment.
+- **Cancel** after the archive upload and before extraction removes the
+  temp files and leaves every live file as it was.
+- **Logging.** The transfer step says which mode it used and why
+  (`transfer mode: archive (412 uploads, threshold 200), 410 file(s) in it,
+  2 one by one`, `transfer mode: files (fallback: archive probe failed:
+  ...)`), the archive size and upload time, and the extraction and move
+  times.
 
 ### Build outputs
 

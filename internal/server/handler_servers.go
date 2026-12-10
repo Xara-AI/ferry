@@ -66,6 +66,7 @@ type serverInput struct {
 	AfterCommands    *[]commandDTO `json:"after_commands"`
 	CurrentRevision  *string       `json:"current_revision"`
 	TransferStrategy *string       `json:"transfer_strategy"`
+	TransferMode     *string       `json:"transfer_mode"`
 	Locale           *string       `json:"locale"`
 }
 
@@ -146,6 +147,14 @@ func (in serverInput) apply(v *store.Server, fe fieldErrors) {
 		}
 		v.TransferStrategy = *in.TransferStrategy
 	}
+	if in.TransferMode != nil {
+		switch *in.TransferMode {
+		case store.TransferModeAuto, store.TransferModeFiles, store.TransferModeArchive:
+		default:
+			fe.add("transfer_mode", "must be auto, files or archive")
+		}
+		v.TransferMode = *in.TransferMode
+	}
 	if in.Locale != nil {
 		if strings.ContainsAny(*in.Locale, "'\"$`;\n ") {
 			fe.add("locale", "must be a locale name such as C.UTF-8, or empty to not set one")
@@ -171,6 +180,7 @@ func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v := &store.Server{ProjectID: p.ID, Port: 22, Locale: store.DefaultLocale, TransferStrategy: store.TransferIncremental,
+		TransferMode:    store.TransferModeAuto,
 		ExcludePatterns: []string{}, BeforeCommands: []store.Command{}, AfterCommands: []store.Command{}}
 	in.apply(v, fe)
 	if fe.write(w) {

@@ -95,3 +95,28 @@ func TestBuilds(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferArchiveThreshold(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Transfer.ArchiveThreshold != DefaultArchiveThreshold {
+		t.Errorf("default threshold = %d", cfg.Transfer.ArchiveThreshold)
+	}
+	path := filepath.Join(t.TempDir(), "ferry.yaml")
+	if err := os.WriteFile(path, []byte("transfer:\n  archive_threshold: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(path); err != nil || cfg.Transfer.ArchiveThreshold != 0 {
+		t.Errorf("file: %v %+v", err, cfg)
+	}
+	t.Setenv("FERRY_TRANSFER_ARCHIVE_THRESHOLD", "50")
+	if cfg, err = Load(path); err != nil || cfg.Transfer.ArchiveThreshold != 50 {
+		t.Errorf("env: %v %+v", err, cfg)
+	}
+	t.Setenv("FERRY_TRANSFER_ARCHIVE_THRESHOLD", "-1")
+	if _, err := Load(path); err == nil {
+		t.Error("negative threshold must be refused")
+	}
+}

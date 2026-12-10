@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -99,6 +100,26 @@ type lockDTO struct {
 	QueuedDeployments []int64 `json:"queued_deployments"`
 }
 
+// archiveProbe is the cached "can this server extract archives" answer.
+// State: unknown (never probed, or probed for another user/host/port),
+// ok, or failed (with error).
+type archiveProbe struct {
+	State     string     `json:"state"`
+	Error     string     `json:"error"`
+	CheckedAt *time.Time `json:"checked_at"`
+}
+
+func toArchiveProbe(v *store.Server) archiveProbe {
+	pr := v.ArchiveProbe
+	if pr.Target != fmt.Sprintf("%s@%s:%d", v.User, v.Host, v.Port) || pr.CheckedAt.IsZero() {
+		return archiveProbe{State: "unknown"}
+	}
+	if pr.OK {
+		return archiveProbe{State: "ok", CheckedAt: timePtr(pr.CheckedAt)}
+	}
+	return archiveProbe{State: "failed", Error: pr.Detail, CheckedAt: timePtr(pr.CheckedAt)}
+}
+
 type serverDTO struct {
 	ID               int64        `json:"id"`
 	Project          string       `json:"project"`
@@ -115,6 +136,8 @@ type serverDTO struct {
 	AfterCommands    []commandDTO `json:"after_commands"`
 	CurrentRevision  string       `json:"current_revision"`
 	TransferStrategy string       `json:"transfer_strategy"`
+	TransferMode     string       `json:"transfer_mode"`
+	ArchiveProbe     archiveProbe `json:"archive_probe"`
 	Locale           string       `json:"locale"`
 	SSHPublicKey     string       `json:"ssh_public_key"`
 	SSHKeyFP         string       `json:"ssh_key_fingerprint"`
@@ -141,7 +164,8 @@ func (s *Server) toServer(project string, v *store.Server) serverDTO {
 		RemotePath: v.RemotePath, Branch: v.Branch, AutoDeploy: v.AutoDeploy, Subdirectory: v.Subdirectory,
 		ExcludePatterns: v.ExcludePatterns, BeforeCommands: toCommands(v.BeforeCommands),
 		AfterCommands: toCommands(v.AfterCommands), CurrentRevision: v.CurrentRevision,
-		TransferStrategy: v.TransferStrategy, Locale: v.Locale,
+		TransferStrategy: v.TransferStrategy, TransferMode: mode(v.TransferMode), ArchiveProbe: toArchiveProbe(v),
+		Locale:       v.Locale,
 		SSHPublicKey: v.SSHKeyPublic, SSHKeyFP: keys.Fingerprint(v.SSHKeyPublic), HostKey: hk,
 		Lock:      lockDTO{Busy: running != 0, RunningDeployment: running, QueuedDeployments: queued},
 		CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
@@ -304,4 +328,11 @@ func validExcludes(fe fieldErrors, patterns []string) {
 	if _, err := gitrepo.NewExcluder(patterns); err != nil {
 		fe.add("exclude_patterns", err.Error())
 	}
+}
+
+func mode(m string) string {
+	if m == "" {
+		return store.TransferModeAuto
+	}
+	return m
 }

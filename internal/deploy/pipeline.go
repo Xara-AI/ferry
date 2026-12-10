@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/hostkey"
 	"github.com/Xara-AI/ferry/internal/redact"
+	"github.com/Xara-AI/ferry/internal/remote"
 	"github.com/Xara-AI/ferry/internal/store"
 	"github.com/Xara-AI/ferry/internal/transfer"
 )
@@ -423,16 +425,46 @@ func (p *pipeline) transfer(ctx context.Context) (string, error) {
 		mu    sync.Mutex
 		files []store.FileChange
 	)
-	res, terr := transfer.Run(ctx, sc, transfer.Job{
-		LocalRoot: localRoot, RemoteRoot: p.server.RemotePath,
-		Uploads: uploads, Deletes: deletes,
-		Workers: p.m.opts.TransferWorkers, Log: p.log, Cancelled: p.cancelled,
-		OnFile: func(fc store.FileChange) {
-			mu.Lock()
-			files = append(files, fc)
-			mu.Unlock()
-		},
-	})
+	record := func(fc store.FileChange) {
+		mu.Lock()
+		files = append(files, fc)
+		mu.Unlock()
+	}
+	remaining, archived := uploads, 0
+	var terr error
+	if use, why := p.archiveWanted(len(uploads)); !use {
+		p.logf("transfer mode: files (%s)\n", why)
+	} else if ok, reason := p.archiveCapable(ctx, c); !ok {
+		p.logf("transfer mode: files (fallback: %s)\n", reason)
+	} else if regular, other := transfer.SplitArchivable(localRoot, uploads); len(regular) == 0 {
+		p.logf("transfer mode: files (nothing an archive can carry)\n")
+	} else {
+		p.logf("transfer mode: archive (%s), %d file(s) in it, %d one by one\n", why, len(regular), len(other))
+		_, aerr := transfer.ShipArchive(ctx, sc, transfer.ArchiveJob{
+			LocalRoot: localRoot, RemoteRoot: p.server.RemotePath, Files: regular,
+			TempDir: workRoot(p.m.opts.DataDir), Run: p.remoteRunner(c), Log: p.log,
+			Cancelled: p.cancelled, OnFile: record,
+		})
+		var ae *transfer.ArchiveError
+		switch {
+		case aerr == nil:
+			remaining, archived = other, len(regular)
+		case errors.As(aerr, &ae):
+			p.logf("archive transfer failed, falling back to one SFTP upload per file: %v\n", aerr)
+		default:
+			terr = aerr
+		}
+	}
+	var res transfer.Result
+	if terr == nil {
+		res, terr = transfer.Run(ctx, sc, transfer.Job{
+			LocalRoot: localRoot, RemoteRoot: p.server.RemotePath,
+			Uploads: remaining, Deletes: deletes,
+			Workers: p.m.opts.TransferWorkers, Log: p.log, Cancelled: p.cancelled,
+			OnFile: record,
+		})
+	}
+	res.Uploaded += archived
 	// Record what was shipped even when the transfer failed halfway.
 	if err := p.m.st.AddFiles(ctx, p.d.ID, files); err != nil && terr == nil {
 		terr = err
@@ -446,6 +478,81 @@ func (p *pipeline) transfer(ctx context.Context) (string, error) {
 		p.logf("transfer stopped: %s\n", msg)
 	}
 	return msg, terr
+}
+
+// archiveWanted applies the server's transfer_mode and the threshold.
+func (p *pipeline) archiveWanted(n int) (bool, string) {
+	threshold := p.m.opts.ArchiveThreshold
+	switch {
+	case n == 0:
+		return false, "nothing to upload"
+	case p.server.TransferMode == store.TransferModeFiles:
+		return false, "transfer_mode files"
+	case p.server.TransferMode == store.TransferModeArchive:
+		return true, "forced by transfer_mode archive"
+	case threshold <= 0:
+		return false, "archives disabled: transfer.archive_threshold is 0"
+	case n < threshold:
+		return false, fmt.Sprintf("%d upload(s), below the archive threshold of %d", n, threshold)
+	}
+	return true, fmt.Sprintf("%d uploads, threshold %d", n, threshold)
+}
+
+// archiveProbeTTL is how long a failed probe is believed; a working one
+// is believed until the server's user, host or port changes.
+const archiveProbeTTL = 24 * time.Hour
+
+// archiveCapable reports whether the server can extract archives, from
+// the cached probe or a fresh one.
+func (p *pipeline) archiveCapable(ctx context.Context, c *remote.Client) (bool, string) {
+	target := fmt.Sprintf("%s@%s:%d", p.server.User, p.server.Host, p.server.Port)
+	cached := p.server.ArchiveProbe
+	if cached.Target == target && (cached.OK || time.Since(cached.CheckedAt) < archiveProbeTTL) {
+		if cached.OK {
+			return true, ""
+		}
+		return false, "archive probe failed " + cached.CheckedAt.Format(time.RFC3339) + ": " + cached.Detail
+	}
+	var out strings.Builder
+	code, err := c.Run(ctx, transfer.ProbeCommand, p.server.Locale, 30*time.Second, &out)
+	probe := store.ArchiveProbe{Target: target, OK: err == nil && code == 0, CheckedAt: time.Now()}
+	switch {
+	case err != nil:
+		probe.Detail = err.Error()
+	case code != 0:
+		probe.Detail = fmt.Sprintf("exit status %d: %s", code, lastLine(redact.String(out.String(), p.secrets)))
+	}
+	if ctx.Err() != nil {
+		return false, "probe interrupted"
+	}
+	if err := p.m.st.SetArchiveProbe(ctx, p.server.ID, probe); err != nil {
+		p.logf("archive probe: not cached: %v\n", err)
+	}
+	p.server.ArchiveProbe = probe
+	if !probe.OK {
+		return false, "archive probe failed: " + probe.Detail
+	}
+	p.logf("archive probe: tar and gzip available\n")
+	return true, ""
+}
+
+// remoteRunner runs archive commands like before/after commands: the
+// server's locale and the default command timeout.
+func (p *pipeline) remoteRunner(c *remote.Client) transfer.Runner {
+	return func(ctx context.Context, command string, out io.Writer) (int, error) {
+		return c.Run(ctx, command, p.server.Locale, p.m.opts.CommandTimeout, out)
+	}
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
 }
 
 // planBuildOutputs scans what the build produced and compares it with the

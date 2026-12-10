@@ -76,6 +76,10 @@ type Options struct {
 	CommandTimeout time.Duration
 	// TransferWorkers overrides the parallel upload count (tests).
 	TransferWorkers int
+	// ArchiveThreshold is transfer.archive_threshold: servers in
+	// transfer_mode auto ship this many uploads or more as one archive.
+	// 0 disables that.
+	ArchiveThreshold int
 }
 
 // Manager owns the deployment queue.

@@ -60,7 +60,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	mgr := deploy.NewManager(st, gitrepo.New(cfg.DataDir), deploy.Options{
 		DataDir: cfg.DataDir, Concurrency: cfg.Concurrency, Retention: cfg.LogRetention,
-		Logger: logger, Notifier: notifier, Builder: builder,
+		Logger: logger, Notifier: notifier, Builder: builder, ArchiveThreshold: cfg.Transfer.ArchiveThreshold,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

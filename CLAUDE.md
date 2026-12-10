@@ -455,6 +455,27 @@ Decisions made while building it, where the spec left room:
   `?full_build_upload=true` previews that option.
 - The build output scan moved out of `internal/transfer` into
   `internal/deploy/buildplan.go`; the transfer package takes final lists.
+- **Archive transfers** (`internal/transfer/archive.go`): temp files
+  `.ferry-<id>.tar.gz`, `.ferry-<id>.sh` and dir `.ferry-<id>.d` (0700)
+  inside `remote_path`, so the final `mv -f` is a same-filesystem rename.
+  The move list is a script uploaded over SFTP, not a command line (no
+  length limit), every path quoted, `mv -f --`; a target that is a
+  directory stops it (mv would move the file inside). Only regular
+  files go in the archive (0644/0755, gzip BestSpeed); symlinks go per
+  file. Extraction uses `tar -xpzf`. Commands run through
+  `remote.Client.Run` with the server's locale and the default command
+  timeout, as `cd <root> && ...` from the login's home.
+- **Probe**: `tar --version && gzip --version && command -v mkdir mv rm`
+  (as separate `command -v`), 30 s timeout. Cached on the server row
+  (migration 0008: `transfer_mode`, `archive_probe_*`) for
+  `user@host:port`: success until that changes, failure for 24 h. The
+  API shows it as read-only `archive_probe` (`unknown`/`ok`/`failed`).
+- Anything that goes wrong on the archive path (local build, upload,
+  extract, move) is an `ArchiveError` and falls back to per-file SFTP
+  for all uploads; only a cancel or context end fails the transfer.
+  Extraction failures do not change the cached probe.
+- `transfer.archive_threshold` 0 disables archives for `auto` servers
+  only; `transfer_mode: archive` still uses them.
 
 ## Open Questions
 
