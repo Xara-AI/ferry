@@ -64,7 +64,9 @@ chown ferry:ferry "$HOME_DIR/.config/containers/containers.conf"
 
 step "test: podman as ferry, with network (pulls $IMAGE)"
 install -d -o ferry -g ferry -m 0700 /run/ferry
-asferry() { runuser -u ferry -- env HOME="$HOME_DIR" XDG_RUNTIME_DIR=/run/ferry "$@"; }
+# From ferry's home: runuser keeps the current directory, which ferry may
+# not be allowed to enter (podman then fails with "cannot chdir").
+asferry() { (cd "$HOME_DIR" && runuser -u ferry -- env HOME="$HOME_DIR" XDG_RUNTIME_DIR=/run/ferry "$@"); }
 asferry podman info >/tmp/podman-info.txt 2>&1 || { cat /tmp/podman-info.txt; stop "podman info failed as ferry (output above)"; }
 grep -E 'rootless|graphDriverName|networkBackend|cgroupVersion' /tmp/podman-info.txt || true
 if ! out="$(asferry podman run --rm --entrypoint sh "$IMAGE" -c 'echo container ok; getent hosts github.com || nslookup github.com' 2>&1)"; then
