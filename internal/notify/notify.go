@@ -5,11 +5,20 @@
 // Delivery failures are written to the deployment log and never fail the
 // deployment. Webhook URLs are secrets: they never appear in log lines or
 // errors produced here.
+//
+// Every delivery carries X-Ferry-Event, X-Ferry-Delivery and a
+// User-Agent of ferry/<version>; a notification with a secret also gets
+// X-Ferry-Signature-256, the HMAC-SHA256 of the exact body in the format
+// GitHub uses for its webhooks ("sha256=<hex>").
 package notify
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +38,31 @@ const EventTest = "notification.test"
 
 // Timeout bounds one delivery attempt.
 const Timeout = 10 * time.Second
+
+// Request headers set on every delivery.
+const (
+	HeaderEvent     = "X-Ferry-Event"
+	HeaderDelivery  = "X-Ferry-Delivery"
+	HeaderSignature = "X-Ferry-Signature-256"
+)
+
+// Sign returns the X-Ferry-Signature-256 value for body: "sha256=" and the
+// hex HMAC-SHA256 of body keyed with secret.
+func Sign(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// NewDeliveryID returns a random identifier in UUID v4 form.
+func NewDeliveryID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
 
 // Dispatcher sends notifications.
 type Dispatcher struct {
@@ -86,6 +120,7 @@ func (n *Dispatcher) send(ctx context.Context, nt *store.Notification, event str
 	if err != nil {
 		return err
 	}
+	id := NewDeliveryID() // the same for the retry
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
@@ -95,7 +130,7 @@ func (n *Dispatcher) send(ctx context.Context, nt *store.Notification, event str
 			case <-time.After(n.retry):
 			}
 		}
-		retry, err := n.post(ctx, nt.URL, body)
+		retry, err := n.post(ctx, nt, event, id, body)
 		if err == nil {
 			return nil
 		}
@@ -108,15 +143,20 @@ func (n *Dispatcher) send(ctx context.Context, nt *store.Notification, event str
 }
 
 // post delivers once. It reports whether a failure is worth retrying.
-func (n *Dispatcher) post(ctx context.Context, target string, body []byte) (bool, error) {
+func (n *Dispatcher) post(ctx context.Context, nt *store.Notification, event, deliveryID string, body []byte) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nt.URL, bytes.NewReader(body))
 	if err != nil {
 		return false, errors.New("invalid webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "ferry/"+version.Version+" (+https://github.com/Xara-AI/ferry)")
+	req.Header.Set("User-Agent", "ferry/"+version.Version)
+	req.Header.Set(HeaderEvent, event)
+	req.Header.Set(HeaderDelivery, deliveryID)
+	if nt.Secret != "" {
+		req.Header.Set(HeaderSignature, Sign(nt.Secret, body))
+	}
 	resp, err := n.client.Do(req)
 	if err != nil {
 		// *url.Error embeds the URL, which is a secret: keep only the cause.

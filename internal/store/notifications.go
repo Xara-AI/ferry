@@ -13,6 +13,7 @@ type Notification struct {
 	ProjectID int64 // 0 = global
 	Name      string
 	URL       string // write-only through the API
+	Secret    string // signing secret, write-only through the API; "" = unsigned
 	Format    string // generic | discord
 	Events    []string
 	Enabled   bool
@@ -20,7 +21,7 @@ type Notification struct {
 	UpdatedAt time.Time
 }
 
-const notificationCols = `id, COALESCE(project_id, 0), name, url, format, events, enabled, created_at, updated_at`
+const notificationCols = `id, COALESCE(project_id, 0), name, url, secret, format, events, enabled, created_at, updated_at`
 
 func scanNotification(sc interface{ Scan(...any) error }) (*Notification, error) {
 	var (
@@ -29,7 +30,7 @@ func scanNotification(sc interface{ Scan(...any) error }) (*Notification, error)
 		enabled          int
 		created, updated sql.NullString
 	)
-	if err := sc.Scan(&n.ID, &n.ProjectID, &n.Name, &n.URL, &n.Format, &events, &enabled, &created, &updated); err != nil {
+	if err := sc.Scan(&n.ID, &n.ProjectID, &n.Name, &n.URL, &n.Secret, &n.Format, &events, &enabled, &created, &updated); err != nil {
 		return nil, mapErr(err)
 	}
 	n.Events = decodeList(events)
@@ -41,9 +42,9 @@ func scanNotification(sc interface{ Scan(...any) error }) (*Notification, error)
 // CreateNotification inserts n and sets its ID and timestamps.
 func (s *Store) CreateNotification(ctx context.Context, n *Notification) error {
 	t := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO notifications (project_id, name, url, format, events, enabled,
-		created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		nullID(n.ProjectID), n.Name, n.URL, n.Format, encodeList(n.Events), boolInt(n.Enabled), fmtTime(t), fmtTime(t))
+	res, err := s.db.ExecContext(ctx, `INSERT INTO notifications (project_id, name, url, secret, format, events,
+		enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nullID(n.ProjectID), n.Name, n.URL, n.Secret, n.Format, encodeList(n.Events), boolInt(n.Enabled), fmtTime(t), fmtTime(t))
 	if err != nil {
 		return mapErr(err)
 	}
@@ -91,9 +92,9 @@ func (s *Store) queryNotifications(ctx context.Context, q string, args ...any) (
 // UpdateNotification writes every mutable field of n (looked up by ID).
 func (s *Store) UpdateNotification(ctx context.Context, n *Notification) error {
 	t := now()
-	if err := rowsAffected(s.db.ExecContext(ctx, `UPDATE notifications SET project_id = ?, name = ?, url = ?, format = ?,
-		events = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		nullID(n.ProjectID), n.Name, n.URL, n.Format, encodeList(n.Events), boolInt(n.Enabled), fmtTime(t), n.ID)); err != nil {
+	if err := rowsAffected(s.db.ExecContext(ctx, `UPDATE notifications SET project_id = ?, name = ?, url = ?, secret = ?,
+		format = ?, events = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		nullID(n.ProjectID), n.Name, n.URL, n.Secret, n.Format, encodeList(n.Events), boolInt(n.Enabled), fmtTime(t), n.ID)); err != nil {
 		return err
 	}
 	n.UpdatedAt = t

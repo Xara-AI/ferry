@@ -322,7 +322,7 @@ false`. Confirm the fingerprint, then test again.
 
 ```
 GET    /v1/notifications
-POST   /v1/notifications                              {"url","format","project","name","events","enabled"}
+POST   /v1/notifications                              {"url","format","project","name","events","enabled","secret"}
 PATCH  /v1/notifications/{id}
 DELETE /v1/notifications/{id}
 POST   /v1/notifications/{id}/test                    sends a sample: {"ok": true} or {"ok": false, "error": "..."}
@@ -332,6 +332,9 @@ POST   /v1/notifications/{id}/test                    sends a sample: {"ok": tru
   for a global notification. `events`: any of `deployment.started`,
   `deployment.succeeded`, `deployment.failed` (default: all three).
 - `url` is write-only: responses show `https://discord.com/api/webhooks/…/****`.
+- `secret` (optional, 16+ characters) signs every delivery, see
+  "Verifying deliveries". It is write-only too: responses show `"****"`
+  when one is set and `""` when not. `{"secret": ""}` removes it.
 - `generic` posts:
 
   ```json
@@ -343,6 +346,37 @@ POST   /v1/notifications/{id}/test                    sends a sample: {"ok": tru
 - `discord` posts `{"content": "Deployed **site** to **production**: 4f2c1a9..9b0e7d2 in 42s (#12)"}`.
 - A delivery that fails (after one retry on network errors, 5xx and 429)
   is written to the deployment's log and never fails the deployment.
+
+#### Verifying deliveries
+
+Every delivery, test sends included and whatever the format, carries:
+
+| Header | Value |
+|---|---|
+| `X-Ferry-Event` | the event, e.g. `deployment.succeeded` |
+| `X-Ferry-Delivery` | an id unique to this delivery, the same on each of its retries |
+| `X-Ferry-Signature-256` | `sha256=<hex>`, only when the notification has a `secret` |
+| `User-Agent` | `ferry/<version>` |
+
+The signature is the HMAC-SHA256 of the exact request body, keyed with the
+notification's secret: the scheme GitHub uses for its webhooks, so existing
+verification code works unchanged. Check it against the raw body, before
+parsing, and compare in constant time:
+
+```python
+import hashlib, hmac
+
+def verify(secret: str, raw_body: bytes, header: str) -> bool:
+    expected = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header or "")
+
+# in your handler:
+#   if not verify(SECRET, request.get_data(), request.headers.get("X-Ferry-Signature-256")):
+#       return "bad signature", 401
+```
+
+A receiver that acts on deliveries (billing, CI, audit) should also skip an
+`X-Ferry-Delivery` it has already processed.
 
 ### Operation (operate)
 

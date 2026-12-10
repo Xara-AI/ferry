@@ -151,7 +151,8 @@ type notificationDTO struct {
 	ID        int64     `json:"id"`
 	Project   string    `json:"project,omitempty"` // empty = global
 	Name      string    `json:"name"`
-	URL       string    `json:"url"` // masked
+	URL       string    `json:"url"`    // masked
+	Secret    string    `json:"secret"` // "****" when set, "" when not
 	Format    string    `json:"format"`
 	Events    []string  `json:"events"`
 	Enabled   bool      `json:"enabled"`
@@ -160,7 +161,7 @@ type notificationDTO struct {
 }
 
 func toNotification(n *store.Notification, project string) notificationDTO {
-	return notificationDTO{ID: n.ID, Project: project, Name: n.Name, URL: MaskURL(n.URL), Format: n.Format,
+	return notificationDTO{ID: n.ID, Project: project, Name: n.Name, URL: MaskURL(n.URL), Secret: maskSecret(n.Secret), Format: n.Format,
 		Events: n.Events, Enabled: n.Enabled, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 }
 

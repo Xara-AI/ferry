@@ -9,7 +9,8 @@ import (
 // SecretValues returns every stored secret value that could show up in
 // command output and must be masked in logs: project webhook secrets,
 // notification URLs (and the token part of each, which is what usually
-// gets printed on its own), and passwords embedded in repo URLs.
+// gets printed on its own), notification signing secrets, and passwords
+// embedded in repo URLs.
 func (s *Store) SecretValues(ctx context.Context) ([]string, error) {
 	var out []string
 	rows, err := s.db.QueryContext(ctx, `SELECT webhook_secret, repo_url FROM projects`)
@@ -34,17 +35,20 @@ func (s *Store) SecretValues(ctx context.Context) ([]string, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT url FROM notifications`)
+	rows, err = s.db.QueryContext(ctx, `SELECT url, secret FROM notifications`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err != nil {
+		var u, secret string
+		if err := rows.Scan(&u, &secret); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
+		if secret != "" {
+			out = append(out, secret)
+		}
 		if parsed, err := url.Parse(u); err == nil {
 			segs := strings.Split(strings.Trim(parsed.Path, "/"), "/")
 			if last := segs[len(segs)-1]; len(last) >= 16 {

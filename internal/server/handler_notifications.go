@@ -17,6 +17,7 @@ type notificationInput struct {
 	Project *string   `json:"project"` // project name; "" or absent on create = global
 	Name    *string   `json:"name"`
 	URL     *string   `json:"url"`
+	Secret  *string   `json:"secret"` // write-only; "" removes it
 	Format  *string   `json:"format"`
 	Events  *[]string `json:"events"`
 	Enabled *bool     `json:"enabled"`
@@ -46,6 +47,12 @@ func (s *Server) applyNotification(ctx context.Context, in notificationInput, n 
 			fe.add("url", "must be an http(s) URL")
 		}
 		n.URL = *in.URL
+	}
+	if in.Secret != nil {
+		if *in.Secret != "" && len(*in.Secret) < 16 {
+			fe.add("secret", "must be at least 16 characters, or empty to remove it")
+		}
+		n.Secret = *in.Secret
 	}
 	if in.Format != nil {
 		if *in.Format != "generic" && *in.Format != "discord" {

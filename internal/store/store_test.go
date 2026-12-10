@@ -405,7 +405,8 @@ func TestSecretValues(t *testing.T) {
 	if err := s.CreateProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	n := &Notification{URL: "https://discord.com/api/webhooks/123/AbCdEfGhIjKlMnOpQrSt", Format: "discord", Enabled: true}
+	n := &Notification{URL: "https://discord.com/api/webhooks/123/AbCdEfGhIjKlMnOpQrSt", Format: "discord", Enabled: true,
+		Secret: "notification-signing-secret"}
 	if err := s.CreateNotification(ctx, n); err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +414,8 @@ func TestSecretValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"whsec_project": true, "ghp_repotoken": true, n.URL: true, "AbCdEfGhIjKlMnOpQrSt": true}
+	want := map[string]bool{"whsec_project": true, "ghp_repotoken": true, n.URL: true, "AbCdEfGhIjKlMnOpQrSt": true,
+		"notification-signing-secret": true}
 	for _, v := range got {
 		delete(want, v)
 	}

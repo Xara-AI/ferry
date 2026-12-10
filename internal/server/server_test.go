@@ -255,11 +255,25 @@ func TestNotifications(t *testing.T) {
 	if len(list["notifications"].([]any)) != 1 {
 		t.Errorf("list = %v", list)
 	}
+	if upd["secret"] != "" {
+		t.Errorf("no secret set, got %v", upd["secret"])
+	}
+	a.must(422, store.ScopeAdmin, "PATCH", "/v1/notifications/"+id, map[string]any{"secret": "too-short"})
+	const signing = "ReceiverSigningSecret123"
+	if upd = a.must(200, store.ScopeAdmin, "PATCH", "/v1/notifications/"+id, map[string]any{"secret": signing}); upd["secret"] != "****" {
+		t.Errorf("secret = %v, want ****", upd["secret"])
+	}
+	if got := a.must(200, store.ScopeRead, "GET", "/v1/notifications", nil)["notifications"].([]any)[0].(map[string]any); got["secret"] != "****" {
+		t.Errorf("listed secret = %v", got["secret"])
+	}
+	if upd = a.must(200, store.ScopeAdmin, "PATCH", "/v1/notifications/"+id, map[string]any{"secret": ""}); upd["secret"] != "" {
+		t.Errorf("secret not removed: %v", upd["secret"])
+	}
 	a.must(501, store.ScopeAdmin, "POST", "/v1/notifications/"+id+"/test", nil)
 	a.must(204, store.ScopeAdmin, "DELETE", "/v1/notifications/"+id, nil)
 	a.must(404, store.ScopeAdmin, "PATCH", "/v1/notifications/"+id, map[string]any{})
 	for _, b := range a.bodies {
-		if strings.Contains(b, "SuperSecretToken") {
+		if strings.Contains(b, "SuperSecretToken") || strings.Contains(b, "ReceiverSigningSecret123") {
 			t.Fatal("notification URL token leaked in a response")
 		}
 	}

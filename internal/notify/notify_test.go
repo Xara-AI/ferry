@@ -3,6 +3,9 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,10 +19,11 @@ import (
 )
 
 type sink struct {
-	mu     sync.Mutex
-	bodies [][]byte
-	status int
-	hits   int
+	mu      sync.Mutex
+	bodies  [][]byte
+	headers []http.Header
+	status  int
+	hits    int
 }
 
 func (s *sink) handler(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +32,7 @@ func (s *sink) handler(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.hits++
 	s.bodies = append(s.bodies, b)
+	s.headers = append(s.headers, r.Header.Clone())
 	if s.status != 0 {
 		w.WriteHeader(s.status)
 	}
@@ -191,5 +196,52 @@ func TestSummary(t *testing.T) {
 	}
 	if _, err := Payload("slack", "x", d); err == nil {
 		t.Error("unknown format accepted")
+	}
+}
+
+func TestNotify_HeadersAndSignature(t *testing.T) {
+	st, disp, d := setup(t)
+	signed, unsigned, flaky := &sink{}, &sink{}, &sink{status: 502}
+	const secret = "receiver-shared-secret-0123"
+	for _, c := range []struct {
+		s      *sink
+		format string
+		secret string
+	}{{signed, "generic", secret}, {unsigned, "discord", ""}, {flaky, "generic", secret}} {
+		srv := httptest.NewServer(http.HandlerFunc(c.s.handler))
+		t.Cleanup(srv.Close)
+		addNotification(t, st, &store.Notification{URL: srv.URL, Format: c.format, Secret: c.secret,
+			Events: []string{"deployment.succeeded"}})
+	}
+	disp.Notify(context.Background(), "deployment.succeeded", d, io.Discard)
+
+	h := signed.headers[0]
+	if h.Get(HeaderEvent) != "deployment.succeeded" || h.Get("User-Agent") != "ferry/dev" {
+		t.Errorf("headers = %v", h)
+	}
+	if len(h.Get(HeaderDelivery)) != 36 {
+		t.Errorf("delivery id = %q", h.Get(HeaderDelivery))
+	}
+	// The receiver's check: HMAC-SHA256 of the raw body with the secret.
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(signed.bodies[0])
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if got := h.Get(HeaderSignature); got != want {
+		t.Errorf("signature = %q, want %q", got, want)
+	}
+
+	uh := unsigned.headers[0]
+	if uh.Get(HeaderSignature) != "" {
+		t.Error("a notification without a secret was signed")
+	}
+	if uh.Get(HeaderEvent) == "" || uh.Get(HeaderDelivery) == "" {
+		t.Errorf("discord deliveries get the headers too: %v", uh)
+	}
+	if uh.Get(HeaderDelivery) == h.Get(HeaderDelivery) {
+		t.Error("two deliveries share an id")
+	}
+
+	if flaky.hits != 2 || flaky.headers[0].Get(HeaderDelivery) != flaky.headers[1].Get(HeaderDelivery) {
+		t.Errorf("a retry must keep its delivery id: %d hits", flaky.hits)
 	}
 }
