@@ -191,7 +191,8 @@ mkdir -p /etc/systemd/system/ferry.service.d
 cp deploy/ferry-builds.conf /etc/systemd/system/ferry.service.d/builds.conf
 systemctl daemon-reload
 # Try it as ferry before turning isolation on:
-runuser -u ferry -- env XDG_RUNTIME_DIR=/run/ferry \
+install -d -o ferry -g ferry -m 0700 /run/ferry   # systemd creates it for the service
+runuser -u ferry -- env HOME=/var/lib/ferry XDG_RUNTIME_DIR=/run/ferry \
   podman run --rm --cpus 2 --memory 2g --memory-swap 2g docker.io/library/alpine:3.20 echo ok
 ```
 
