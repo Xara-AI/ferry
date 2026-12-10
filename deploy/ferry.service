@@ -14,8 +14,11 @@
 # state. It contains ferry.db, which holds private SSH keys: back it up like
 # a secret.
 #
-# ferry runs project build commands (composer, npm...) as this user, so
-# whatever toolchain they need must be installed on the host.
+# With builds.isolation: none (the default), ferry runs project build
+# commands (composer, npm...) as this user, so whatever toolchain they need
+# must be installed on the host. With builds.isolation: container they run
+# in throwaway podman containers instead: add deploy/ferry-builds.conf as a
+# drop-in (README, "Isolated builds").
 
 [Unit]
 Description=ferry: git to SSH/SFTP deploy server

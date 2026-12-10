@@ -29,6 +29,9 @@ not here).
 - **Runtime deps on the host: `git` only** (ferry shells out to it, no
   go-git). Whatever a project's build commands need (php, composer, node...)
   is the operator's job to install on the ferry host; README says so.
+  The one exception (v0.2, opt-in): with `builds.isolation: container`,
+  ferry also drives a container runtime (podman or docker) through its
+  CLI. The default stays `none`, which needs nothing but git.
 - **Private keys never leave ferry.** ferry generates every SSH key pair it
   uses (ed25519) and the API only ever returns the public half. There is no
   endpoint that accepts or returns a private key.
@@ -334,7 +337,7 @@ private keys: back it up like a secret, file mode 0600.
 
 Same as sitedex: an LXC (or any Linux host), a dedicated `ferry` system user,
 `deploy/ferry.service` systemd unit with the same sandboxing, plus a
-Dockerfile. README notes the Docker image has no project toolchains, so a
+Dockerfile. Isolated builds add `deploy/ferry-builds.conf` (a drop-in). README notes the Docker image has no project toolchains, so a
 build step needing php/node means extending the image or running bare.
 
 ## Moving Xara off DeployHQ
@@ -390,6 +393,31 @@ Decisions made while building it, where the spec left room:
   `(by <triggered_by>, token <token>)`, the token part only when it
   differs. The generic payload gains `triggered_by`; the discord
   `deployment.started` text already named it.
+- **Isolated builds** (`internal/buildbox`). One container per
+  deployment, started with `run -d` (main process: a `sh` sleep loop, so
+  any image with a shell works), commands via `exec --workdir /build ...
+  sh -c`, removed with `rm -f` when the build step ends; that removal is
+  what kills a timed-out or cancelled build, so `exec` clients need no
+  process-group handling. Flags: `--cpus`, `--memory` and `--memory-swap`
+  (equal: no swap), `--pids-limit 4096`, `--security-opt
+  no-new-privileges`, `--tmpfs /tmp`, one `--volume <checkout>:/build:rw`,
+  `--env` only for the five `FERRY_*` variables (by value, never by name,
+  so nothing is copied from ferry's environment). Default network. With
+  docker, `--user <ferry uid:gid>` and `HOME=/tmp`, so output files stay
+  ferry's; rootless podman needs neither. Containers carry the label
+  `ferry.build`; the startup check removes leftovers.
+  The startup check (`version`, then `run --rm --network none` of the
+  default image with the same limits, so cgroup problems surface at
+  start) runs in the background because it may pull an image; builds
+  wait for it. It is not re-run: fixing the runtime means restarting
+  ferry. Image pulls during a build get their own 10 minute timeout.
+  `GET /v1/capabilities` (read scope) reports mode and check state;
+  `/v1/version` is unchanged. `build_image` is a loose reference check
+  (`[A-Za-z0-9][A-Za-z0-9._/:@+-]*`, 255 max), since it lands on a
+  command line. With isolation `none`, a set `build_image` is ignored
+  with a log note. The stock systemd unit keeps `NoNewPrivileges=true`;
+  `deploy/ferry-builds.conf` is a drop-in for podman (newuidmap needs
+  setuid, limits need `Delegate=yes`).
 - **Notifier interface.** `deploy.Notifier.Notify` returns the number of
   deliveries queued; the `notify` step message is `queued N deliveries`.
 

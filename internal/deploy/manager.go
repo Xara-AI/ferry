@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Xara-AI/ferry/internal/buildbox"
 	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/store"
 )
@@ -68,6 +69,9 @@ type Options struct {
 	Retention   int // finished deployments kept per server; default 200
 	Logger      *slog.Logger
 	Notifier    Notifier // nil = no notifications
+	// Builder runs build commands in a throwaway container. nil = on the
+	// ferry host with sh -c (builds.isolation: none).
+	Builder *buildbox.Box
 	// CommandTimeout overrides DefaultCommandTimeout (tests).
 	CommandTimeout time.Duration
 	// TransferWorkers overrides the parallel upload count (tests).

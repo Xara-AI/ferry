@@ -1,7 +1,9 @@
 # Sample ferry configuration. Copy to ferry.yaml and edit, or leave the
 # defaults below and override individual values via FERRY_* environment
 # variables (env vars always win: FERRY_DATA_DIR, FERRY_LISTEN,
-# FERRY_PUBLIC_URL, FERRY_LOG_LEVEL, FERRY_CONCURRENCY, FERRY_LOG_RETENTION).
+# FERRY_PUBLIC_URL, FERRY_LOG_LEVEL, FERRY_CONCURRENCY, FERRY_LOG_RETENTION,
+# FERRY_BUILDS_ISOLATION, FERRY_BUILDS_RUNTIME, FERRY_BUILDS_DEFAULT_IMAGE,
+# FERRY_BUILDS_CPUS, FERRY_BUILDS_MEMORY).
 #
 # This file only holds what has to exist before the API does. Projects,
 # servers, notifications and tokens all live in the database.
@@ -12,3 +14,14 @@ public_url: "https://ferry.example.com" # used to build the GitHub webhook URL s
 log_level: info # debug|info|warn|error; structured JSON lines to stdout
 concurrency: 2 # deploys running at once across all servers (one per server, always)
 log_retention: 200 # deployments kept per server
+
+# Where project build commands run. none: with sh -c on this host, as the
+# ferry user (fine for one trusted operator). container: in a throwaway
+# container per deployment that sees only its checkout (needed once
+# projects belong to different people). See README, "Isolated builds".
+builds:
+  isolation: none # none | container
+  runtime: podman # podman (rootless, recommended) | docker
+  default_image: "docker.io/library/php:8.3-cli" # projects can set their own build_image
+  cpus: 2
+  memory: 2g

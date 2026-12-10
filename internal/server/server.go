@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Xara-AI/ferry/internal/buildbox"
 	"github.com/Xara-AI/ferry/internal/config"
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/store"
@@ -32,7 +33,13 @@ type Server struct {
 	st     *store.Store
 	mgr    *deploy.Manager
 	tester Notifier
+
+	builder *buildbox.Box // nil = builds.isolation none
 }
+
+// SetBuilder tells the API that builds run isolated in b (for
+// GET /v1/capabilities). Call before serving.
+func (s *Server) SetBuilder(b *buildbox.Box) { s.builder = b }
 
 // New builds a Server. tester may be nil (the notification test and
 // redeliver endpoints then answer 501).
@@ -86,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	h("GET /v1/version", read, s.handleVersion)
+	h("GET /v1/capabilities", read, s.handleCapabilities)
 
 	h("GET /v1/projects", read, s.handleListProjects)
 	h("POST /v1/projects", admin, s.handleCreateProject)

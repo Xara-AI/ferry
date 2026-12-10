@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Xara-AI/ferry/internal/buildbox"
 	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/hostkey"
 	"github.com/Xara-AI/ferry/internal/redact"
@@ -246,6 +247,12 @@ func (p *pipeline) build(ctx context.Context) (string, error) {
 	if len(cmds) == 0 {
 		return "no build commands", errSkipped
 	}
+	if p.m.opts.Builder != nil {
+		return p.buildIsolated(ctx, cmds)
+	}
+	if p.project.BuildImage != "" {
+		p.logf("build_image %s ignored: builds.isolation is none, commands run on the ferry host\n", p.project.BuildImage)
+	}
 	for i, c := range cmds {
 		if i > 0 && p.cancelled() {
 			return "", errCancelled
@@ -263,19 +270,61 @@ func (p *pipeline) build(ctx context.Context) (string, error) {
 	return fmt.Sprintf("%d command(s) ran", len(cmds)), nil
 }
 
+// buildIsolated runs every build command in one throwaway container that
+// sees only the checkout (at /build) and a private /tmp. The container is
+// removed when the step ends, whatever happened, which also kills
+// anything a timed-out or cancelled command left running.
+func (p *pipeline) buildIsolated(ctx context.Context, cmds []store.Command) (string, error) {
+	b := p.m.opts.Builder
+	image := p.project.BuildImage
+	if image == "" {
+		image = b.DefaultImage()
+	}
+	p.logf("starting build container (%s, image %s)\n", b.Runtime(), image)
+	sess, err := b.Start(ctx, buildbox.Spec{DeploymentID: p.d.ID, Image: image, Workspace: p.workspace,
+		Env: p.buildEnv()}, p.log)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		sess.Close()
+		p.logf("build container removed\n")
+	}()
+	for i, c := range cmds {
+		if i > 0 && p.cancelled() {
+			return "", errCancelled
+		}
+		timeout := p.timeout(c)
+		p.logf("\n--- [%s] %s: %s\n", stamp(time.Now()), c.Name, c.Run)
+		code, err := sess.Run(ctx, c.Run, timeout, p.log)
+		if err != nil {
+			return "", fmt.Errorf("build command %q: %w", c.Name, err)
+		}
+		if code != 0 {
+			return "", fmt.Errorf("build command %q exited with status %d", c.Name, code)
+		}
+	}
+	return fmt.Sprintf("%d command(s) ran in a %s container (%s)", len(cmds), b.Runtime(), image), nil
+}
+
+// buildEnv is what build commands learn about their deployment.
+func (p *pipeline) buildEnv() []string {
+	return []string{
+		"FERRY_PROJECT=" + p.project.Name,
+		"FERRY_SERVER=" + p.server.Name,
+		"FERRY_DEPLOYMENT_ID=" + strconv.FormatInt(p.d.ID, 10),
+		"FERRY_REVISION=" + p.endSHA,
+		"FERRY_PREVIOUS_REVISION=" + p.d.StartRevision,
+	}
+}
+
 // runLocal runs a build command with sh -c in the workspace.
 func (p *pipeline) runLocal(ctx context.Context, command string, timeout time.Duration) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "sh", "-c", command)
 	cmd.Dir = p.workspace
-	cmd.Env = append(os.Environ(),
-		"FERRY_PROJECT="+p.project.Name,
-		"FERRY_SERVER="+p.server.Name,
-		"FERRY_DEPLOYMENT_ID="+strconv.FormatInt(p.d.ID, 10),
-		"FERRY_REVISION="+p.endSHA,
-		"FERRY_PREVIOUS_REVISION="+p.d.StartRevision,
-	)
+	cmd.Env = append(os.Environ(), p.buildEnv()...)
 	cmd.Stdout, cmd.Stderr = p.log, p.log
 	cmd.WaitDelay = 5 * time.Second
 	setProcessGroup(cmd)

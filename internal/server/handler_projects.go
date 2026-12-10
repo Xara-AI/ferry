@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Xara-AI/ferry/internal/config"
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/keys"
 	"github.com/Xara-AI/ferry/internal/store"
@@ -18,6 +20,26 @@ func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 		"version": version.Version, "commit": version.Commit, "date": version.Date,
 	})
 }
+
+// handleCapabilities reports what this ferry can do, so a front end can
+// decide what to offer: today, how builds are isolated.
+func (s *Server) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
+	b := map[string]any{"isolation": config.IsolationNone, "runtime": "", "default_image": "",
+		"available": true, "checking": false, "error": ""}
+	if s.builder != nil {
+		done, err := s.builder.Status()
+		b["isolation"], b["runtime"], b["default_image"] = config.IsolationContainer, s.builder.Runtime(), s.builder.DefaultImage()
+		b["checking"], b["available"] = !done, done && err == nil
+		if err != nil {
+			b["error"] = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": version.Version, "builds": b})
+}
+
+// imageRe is a loose container image reference: registry/path:tag or
+// @digest, no spaces, not starting with "-" (it lands on a command line).
+var imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$`)
 
 // project loads {p}, writing a 404 when missing.
 func (s *Server) project(w http.ResponseWriter, r *http.Request) (*store.Project, bool) {
@@ -66,6 +88,7 @@ type projectInput struct {
 	RepoURL          *string       `json:"repo_url"`
 	BuildCommands    *[]commandDTO `json:"build_commands"`
 	BuildOutputPaths *[]string     `json:"build_output_paths"`
+	BuildImage       *string       `json:"build_image"`
 	WebhookSecret    *string       `json:"webhook_secret"`
 	Paused           *bool         `json:"paused"`
 	PausedReason     *string       `json:"paused_reason"`
@@ -96,6 +119,13 @@ func (in projectInput) apply(p *store.Project, fe fieldErrors) {
 			}
 		}
 		p.BuildOutputPaths = *in.BuildOutputPaths
+	}
+	if in.BuildImage != nil {
+		img := strings.TrimSpace(*in.BuildImage)
+		if img != "" && (len(img) > 255 || !imageRe.MatchString(img)) {
+			fe.add("build_image", "must be an image reference like docker.io/library/node:22, or empty for the default")
+		}
+		p.BuildImage = img
 	}
 	if in.WebhookSecret != nil {
 		if len(*in.WebhookSecret) < 16 {

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Xara-AI/ferry/internal/buildbox"
 	"github.com/Xara-AI/ferry/internal/config"
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/gitrepo"
@@ -48,9 +49,18 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	defer func() { _ = st.Close() }()
 
 	notifier := buildNotifier(st, logger, cfg.DataDir)
+	var builder *buildbox.Box
+	if cfg.Builds.Isolation == config.IsolationContainer {
+		builder = buildbox.New(buildbox.Config{Runtime: cfg.Builds.Runtime, DefaultImage: cfg.Builds.DefaultImage,
+			CPUs: cfg.Builds.CPUs, Memory: cfg.Builds.Memory, Logger: logger})
+		// In the background: it may pull the default image. Builds wait
+		// for it; if it fails they fail with its error, and projects
+		// without build commands keep deploying.
+		builder.StartCheck()
+	}
 	mgr := deploy.NewManager(st, gitrepo.New(cfg.DataDir), deploy.Options{
 		DataDir: cfg.DataDir, Concurrency: cfg.Concurrency, Retention: cfg.LogRetention,
-		Logger: logger, Notifier: notifier,
+		Logger: logger, Notifier: notifier, Builder: builder,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,12 +69,15 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	notifier.Start() // sends deliveries left pending by a previous run, too
-	logger.Info("ferry starting", "version", version.Version, "data_dir", cfg.DataDir, "concurrency", cfg.Concurrency)
+	logger.Info("ferry starting", "version", version.Version, "data_dir", cfg.DataDir, "concurrency", cfg.Concurrency,
+		"build_isolation", cfg.Builds.Isolation)
 	if cfg.PublicURL == "" {
 		logger.Warn("public_url is not set: webhook URLs shown by the API will be relative paths")
 	}
 
-	err = server.New(cfg, logger, st, mgr, notifier).Run(ctx, cfg.Listen)
+	api := server.New(cfg, logger, st, mgr, notifier)
+	api.SetBuilder(builder)
+	err = api.Run(ctx, cfg.Listen)
 	if mgr.Active() {
 		logger.Info("waiting for running deployments", "grace", shutdownGrace.String())
 	}

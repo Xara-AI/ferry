@@ -9,6 +9,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -23,6 +24,22 @@ type Config struct {
 	LogLevel     string `yaml:"log_level"`     // debug|info|warn|error; structured JSON lines to stdout
 	Concurrency  int    `yaml:"concurrency"`   // deploys running at once, across all servers
 	LogRetention int    `yaml:"log_retention"` // deployments kept per server
+	Builds       Builds `yaml:"builds"`
+}
+
+// Build isolation modes.
+const (
+	IsolationNone      = "none"      // build commands run with sh -c on the ferry host (v0.1 behavior)
+	IsolationContainer = "container" // each deployment's build runs in a throwaway container
+)
+
+// Builds configures where project build commands run.
+type Builds struct {
+	Isolation    string  `yaml:"isolation"`     // none | container
+	Runtime      string  `yaml:"runtime"`       // podman | docker, when isolation is container
+	DefaultImage string  `yaml:"default_image"` // used by projects without their own build_image
+	CPUs         float64 `yaml:"cpus"`          // CPU limit per build container
+	Memory       string  `yaml:"memory"`        // memory limit per build container, e.g. 2g, 512m
 }
 
 // Default returns the built-in default configuration.
@@ -34,6 +51,13 @@ func Default() *Config {
 		LogLevel:     "info",
 		Concurrency:  2,
 		LogRetention: 200,
+		Builds: Builds{
+			Isolation:    IsolationNone,
+			Runtime:      "podman",
+			DefaultImage: "docker.io/library/php:8.3-cli",
+			CPUs:         2,
+			Memory:       "2g",
+		},
 	}
 }
 
@@ -77,8 +101,23 @@ func (c *Config) Validate() error {
 	case !validLogLevels[c.LogLevel]:
 		return fmt.Errorf("log_level must be one of debug|info|warn|error, got %q", c.LogLevel)
 	}
+	b := c.Builds
+	switch {
+	case b.Isolation != IsolationNone && b.Isolation != IsolationContainer:
+		return fmt.Errorf("builds.isolation must be none or container, got %q", b.Isolation)
+	case b.Runtime != "podman" && b.Runtime != "docker":
+		return fmt.Errorf("builds.runtime must be podman or docker, got %q", b.Runtime)
+	case b.Isolation == IsolationContainer && strings.TrimSpace(b.DefaultImage) == "":
+		return fmt.Errorf("builds.default_image must be set when builds.isolation is container")
+	case b.CPUs <= 0:
+		return fmt.Errorf("builds.cpus must be > 0")
+	case !memoryRe.MatchString(b.Memory):
+		return fmt.Errorf("builds.memory must be a size like 2g, 512m or 1073741824, got %q", b.Memory)
+	}
 	return nil
 }
+
+var memoryRe = regexp.MustCompile(`^[1-9][0-9]*[bkmg]?$`)
 
 var validLogLevels = map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
 
@@ -95,6 +134,15 @@ func applyEnv(cfg *Config) error {
 		{"FERRY_LOG_LEVEL", func(v string) error { cfg.LogLevel = v; return nil }},
 		{"FERRY_CONCURRENCY", intSetter(&cfg.Concurrency)},
 		{"FERRY_LOG_RETENTION", intSetter(&cfg.LogRetention)},
+		{"FERRY_BUILDS_ISOLATION", func(v string) error { cfg.Builds.Isolation = v; return nil }},
+		{"FERRY_BUILDS_RUNTIME", func(v string) error { cfg.Builds.Runtime = v; return nil }},
+		{"FERRY_BUILDS_DEFAULT_IMAGE", func(v string) error { cfg.Builds.DefaultImage = v; return nil }},
+		{"FERRY_BUILDS_CPUS", func(v string) error {
+			f, err := strconv.ParseFloat(v, 64)
+			cfg.Builds.CPUs = f
+			return err
+		}},
+		{"FERRY_BUILDS_MEMORY", func(v string) error { cfg.Builds.Memory = v; return nil }},
 	}
 	for _, s := range specs {
 		v, ok := os.LookupEnv(s.key)

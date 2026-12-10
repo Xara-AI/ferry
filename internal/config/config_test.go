@@ -56,3 +56,42 @@ func TestValidate(t *testing.T) {
 		t.Error("want error for bad log level")
 	}
 }
+
+func TestBuilds(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := cfg.Builds; b.Isolation != IsolationNone || b.Runtime != "podman" || b.CPUs != 2 || b.Memory != "2g" ||
+		b.DefaultImage != "docker.io/library/php:8.3-cli" {
+		t.Errorf("defaults = %+v", b)
+	}
+
+	path := filepath.Join(t.TempDir(), "ferry.yaml")
+	yaml := "builds:\n  isolation: container\n  runtime: docker\n  default_image: docker.io/library/node:22\n  cpus: 0.5\n  memory: 512m\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FERRY_BUILDS_CPUS", "4")
+	if cfg, err = Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if b := cfg.Builds; b.Isolation != IsolationContainer || b.Runtime != "docker" || b.CPUs != 4 || b.Memory != "512m" ||
+		b.DefaultImage != "docker.io/library/node:22" {
+		t.Errorf("loaded = %+v", b)
+	}
+
+	for name, mut := range map[string]func(*Builds){
+		"isolation": func(b *Builds) { b.Isolation = "vm" },
+		"runtime":   func(b *Builds) { b.Runtime = "lxc" },
+		"image":     func(b *Builds) { b.Isolation, b.DefaultImage = IsolationContainer, " " },
+		"cpus":      func(b *Builds) { b.CPUs = 0 },
+		"memory":    func(b *Builds) { b.Memory = "2 GB" },
+	} {
+		c := Default()
+		mut(&c.Builds)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: want a validation error", name)
+		}
+	}
+}

@@ -123,7 +123,101 @@ docker run --rm -v ferry-data:/data ferry token create --name admin --scope admi
 
 The image contains ferry, git and an SSH client, and **no project
 toolchains**: a build step that needs php or node means extending the image
-(`FROM` it and install them) or running ferry on a bare host.
+(`FROM` it and install them) or running ferry on a bare host. Isolated
+builds (below) are meant for a bare host or LXC; running podman inside the
+ferry container is not covered here.
+
+### Isolated builds
+
+By default (`builds.isolation: none`) build commands run with `sh -c` on the
+ferry host, as the ferry user. That user can read `ferry.db`, which holds
+every private key and secret, and every other project's checkout. That is
+fine when one trusted operator sets every project's build commands. It is
+not fine once projects belong to different people: whoever can set build
+commands can read everything.
+
+With `builds.isolation: container`, each deployment's build runs in one
+throwaway container, started at the beginning of the build step and
+removed at its end, success or failure:
+
+- It sees **only its checkout**, mounted read-write at `/build` (the
+  working directory), and a private writable `/tmp`. Not the data dir, the
+  database, `known_hosts`, keys, other projects' mirrors or checkouts, or
+  ferry's environment variables. The `FERRY_*` build variables are passed.
+- The toolchain comes from an image: `build_image` on the project, else
+  `builds.default_image`. One project can build with PHP 8.3, another with
+  Node 22, and the host needs neither.
+- Network access stays on (composer, npm and pip need it).
+- Limits from `builds.cpus` and `builds.memory` (no swap beyond it), at most
+  4096 processes, and `no-new-privileges`. Each command keeps its own
+  timeout.
+- A timeout or cancel kills the whole build: removing the container stops
+  everything that was running in it.
+- Output streams into the deployment log as before, redaction included.
+- The checkout's `.git` points outside the container, so git commands do
+  not work inside a build.
+
+```yaml
+builds:
+  isolation: container
+  runtime: podman            # or docker
+  default_image: "docker.io/library/php:8.3-cli"
+  cpus: 2
+  memory: 2g
+```
+
+On start, `ferry serve` checks in the background that the runtime is
+installed and can start a container from the default image with these
+limits (pulling it if needed), and removes build containers a crashed
+process left behind. Until the check passes, builds wait for it. If it
+fails, ferry logs the error and **refuses builds**: deployments of projects
+with build commands fail at the build step with that error, and projects
+without build commands keep deploying. Nothing falls back to unisolated
+builds. `GET /v1/capabilities` reports the mode and the check's outcome.
+
+**Rootless podman (recommended)**: no daemon, no root. On Debian or
+Ubuntu, as root:
+
+```sh
+apt install -y podman uidmap passt fuse-overlayfs
+# Subordinate ids for the ferry user's containers (see the LXC note below).
+usermod --add-subuids 100000-165535 --add-subgids 100000-165535 ferry
+mkdir -p /var/lib/ferry/.config/containers
+printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+  > /var/lib/ferry/.config/containers/containers.conf
+chown -R ferry:ferry /var/lib/ferry/.config
+# The systemd drop-in: lets podman map users and apply limits.
+mkdir -p /etc/systemd/system/ferry.service.d
+cp deploy/ferry-builds.conf /etc/systemd/system/ferry.service.d/builds.conf
+systemctl daemon-reload
+# Try it as ferry before turning isolation on:
+runuser -u ferry -- env XDG_RUNTIME_DIR=/run/ferry \
+  podman run --rm --cpus 2 --memory 2g --memory-swap 2g docker.io/library/alpine:3.20 echo ok
+```
+
+**Inside a Proxmox LXC**, rootless podman also needs the container's
+`nesting` feature, and usually `keyctl`. On the Proxmox host, with the
+container stopped:
+
+```sh
+pct set <ctid> --features nesting=1,keyctl=1
+```
+
+An unprivileged LXC only has 65536 user ids (0 to 65535) to hand out, so
+the `100000-165535` range above does not exist inside it and podman fails
+with `newuidmap: write to uid_map failed: Invalid argument`. Either give the
+LXC a larger id range on the Proxmox host (an `lxc.idmap` change in
+`/etc/pve/lxc/<ctid>.conf` plus matching `/etc/subuid` and `/etc/subgid`
+entries for root), or use a range that fits inside it, for example
+`--add-subuids 10000-65535 --add-subgids 10000-65535`. Images that own
+files above the range then fail to unpack; podman's `ignore_chown_errors`
+storage option works around that.
+
+**docker** works too (`runtime: docker`): the build runs as the ferry user's
+uid inside the container, so its output stays ferry's to upload and clean
+up. But using docker means adding the ferry user to the `docker` group,
+which makes it root-equivalent on the host. Builds are still isolated from
+ferry's data; ferry itself is no longer isolated from the host.
 
 ### Configuration
 
@@ -139,6 +233,11 @@ variable.
 | `log_level` | `FERRY_LOG_LEVEL` | `info` | debug, info, warn, error |
 | `concurrency` | `FERRY_CONCURRENCY` | `2` | deployments at once, across all servers |
 | `log_retention` | `FERRY_LOG_RETENTION` | `200` | finished deployments kept per server |
+| `builds.isolation` | `FERRY_BUILDS_ISOLATION` | `none` | `none` or `container`, see "Isolated builds" |
+| `builds.runtime` | `FERRY_BUILDS_RUNTIME` | `podman` | `podman` or `docker` |
+| `builds.default_image` | `FERRY_BUILDS_DEFAULT_IMAGE` | `docker.io/library/php:8.3-cli` | for projects without `build_image` |
+| `builds.cpus` | `FERRY_BUILDS_CPUS` | `2` | per build container |
+| `builds.memory` | `FERRY_BUILDS_MEMORY` | `2g` | per build container, e.g. `512m` |
 
 ### Data directory and backups
 
@@ -190,7 +289,7 @@ are `null`.
 
 ```
 GET    /v1/projects
-POST   /v1/projects                                   {"name","repo_url","build_commands","build_output_paths","webhook_secret","paused","paused_reason"}
+POST   /v1/projects                                   {"name","repo_url","build_commands","build_output_paths","build_image","webhook_secret","paused","paused_reason"}
 GET    /v1/projects/{p}
 PATCH  /v1/projects/{p}                               any subset of the POST fields
 DELETE /v1/projects/{p}                               also deletes servers, history, logs, the mirror
@@ -211,7 +310,7 @@ A project:
   "webhook_url": "https://ferry.example.com/v1/hooks/github/site",
   "webhook_secret": "****",
   "build_commands": [{"name": "deps", "run": "composer install --no-dev", "timeout": 300}],
-  "build_output_paths": ["public/build"],
+  "build_output_paths": ["public/build"], "build_image": "",
   "paused": false, "paused_reason": "",
   "created_at": "...", "updated_at": "..."
 }
@@ -226,6 +325,9 @@ A project:
   `after_commands`) are ordered arrays of `{name, run, timeout}` and are
   always replaced as a whole. `timeout` is in seconds, 0 means 600.
 - `build_output_paths` are relative to the server's shipped subdirectory.
+- `build_image`: the image isolated builds of this project run in, e.g.
+  `docker.io/library/node:22`; empty means `builds.default_image`. Ignored
+  (with a note in the log) when `builds.isolation` is `none`.
 - Renaming or deleting a project is refused while one of its deployments
   is queued or running.
 - `paused` / `paused_reason` (up to 200 characters): see below.
@@ -502,7 +604,21 @@ not confirmed are skipped and listed in the response). There is no polling.
 ```
 GET    /healthz                                       {"status": "ok"}, no token
 GET    /v1/version                                    {"version", "commit", "date"}
+GET    /v1/capabilities                               what this ferry offers (read)
 ```
+
+`GET /v1/capabilities` lets a front end decide what to offer, for example
+whether to let its users set build commands:
+
+```json
+{"version": "0.2.0",
+ "builds": {"isolation": "container", "runtime": "podman", "default_image": "docker.io/library/php:8.3-cli",
+            "available": true, "checking": false, "error": ""}}
+```
+
+With `isolation: none`, `available` is true and `runtime` is empty. With
+`container`, `checking` is true while the startup check runs, and
+`available` is false with the reason in `error` when it failed.
 
 ## How a deploy works
 
@@ -517,8 +633,9 @@ Every deployment runs the same ten steps and records each one:
    commit, and check that the server's current revision exists.
 5. **checkout**: a clean worktree of that commit in `<data_dir>/work/`.
 6. **build** (if the project has build commands): each runs with `sh -c`
-   in the checkout, on the ferry host, with a timeout, stopping at the
-   first failure. They get `FERRY_PROJECT`, `FERRY_SERVER`,
+   in the checkout, with a timeout, stopping at the first failure: on the
+   ferry host, or in a throwaway container with `builds.isolation:
+   container`. They get `FERRY_PROJECT`, `FERRY_SERVER`,
    `FERRY_DEPLOYMENT_ID`, `FERRY_REVISION` and `FERRY_PREVIOUS_REVISION`.
 7. **before_commands** over SSH.
 8. **transfer**:
@@ -575,9 +692,13 @@ tracked is invisible to it, and survives every deploy.
   Clearing `current_revision` forces a full upload.
 - **Directories that git emptied are left behind** (they may hold
   untracked files). Submodules are not shipped.
-- **Builds run on the ferry host**, sequentially, with the ferry user's
-  permissions and whatever toolchain you installed. There is no
-  per-project isolation beyond that.
+- **Builds are unisolated unless you turn isolation on.** With the default
+  `builds.isolation: none` they run on the ferry host with the ferry user's
+  permissions, so whoever sets build commands can read `ferry.db`. Turn on
+  `builds.isolation: container` before letting people you do not fully
+  trust set build commands. Even then a build has network access, so it
+  can reach whatever the ferry host can reach on your network, ferry's own
+  API included (which still needs a token).
 - **No built-in UI.** ferry is an API and a CLI. Xara drives it from its
   admin panel.
 

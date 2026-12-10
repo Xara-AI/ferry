@@ -24,6 +24,7 @@ type Project struct {
 	WebhookSecret    string // write-only through the API
 	BuildCommands    []Command
 	BuildOutputPaths []string
+	BuildImage       string // container image for isolated builds, "" = the configured default
 	Paused           bool   // no new deployments; queued ones fail at the queue
 	PausedReason     string // shown to whoever is refused
 	CreatedAt        time.Time
@@ -31,7 +32,7 @@ type Project struct {
 }
 
 const projectCols = `id, name, repo_url, deploy_key_private, deploy_key_public, webhook_secret,
-	build_output_paths, paused, paused_reason, created_at, updated_at`
+	build_output_paths, build_image, paused, paused_reason, created_at, updated_at`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var (
@@ -41,7 +42,7 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 		created, updated sql.NullString
 	)
 	if err := sc.Scan(&p.ID, &p.Name, &p.RepoURL, &p.DeployKeyPrivate, &p.DeployKeyPublic, &p.WebhookSecret,
-		&outputs, &paused, &p.PausedReason, &created, &updated); err != nil {
+		&outputs, &p.BuildImage, &paused, &p.PausedReason, &created, &updated); err != nil {
 		return nil, mapErr(err)
 	}
 	p.BuildOutputPaths = decodeList(outputs)
@@ -55,10 +56,10 @@ func (s *Store) CreateProject(ctx context.Context, p *Project) error {
 	t := now()
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `INSERT INTO projects (name, repo_url, deploy_key_private, deploy_key_public,
-			webhook_secret, build_output_paths, paused, paused_reason, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			webhook_secret, build_output_paths, build_image, paused, paused_reason, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.Name, p.RepoURL, p.DeployKeyPrivate, p.DeployKeyPublic, p.WebhookSecret,
-			encodeList(p.BuildOutputPaths), boolInt(p.Paused), p.PausedReason, fmtTime(t), fmtTime(t))
+			encodeList(p.BuildOutputPaths), p.BuildImage, boolInt(p.Paused), p.PausedReason, fmtTime(t), fmtTime(t))
 		if err != nil {
 			return mapErr(err)
 		}
@@ -130,10 +131,10 @@ func (s *Store) UpdateProject(ctx context.Context, p *Project) error {
 	t := now()
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		err := rowsAffected(tx.ExecContext(ctx, `UPDATE projects SET name = ?, repo_url = ?, deploy_key_private = ?,
-			deploy_key_public = ?, webhook_secret = ?, build_output_paths = ?, paused = ?, paused_reason = ?,
-			updated_at = ? WHERE id = ?`,
+			deploy_key_public = ?, webhook_secret = ?, build_output_paths = ?, build_image = ?, paused = ?,
+			paused_reason = ?, updated_at = ? WHERE id = ?`,
 			p.Name, p.RepoURL, p.DeployKeyPrivate, p.DeployKeyPublic, p.WebhookSecret,
-			encodeList(p.BuildOutputPaths), boolInt(p.Paused), p.PausedReason, fmtTime(t), p.ID))
+			encodeList(p.BuildOutputPaths), p.BuildImage, boolInt(p.Paused), p.PausedReason, fmtTime(t), p.ID))
 		if err != nil {
 			return err
 		}
