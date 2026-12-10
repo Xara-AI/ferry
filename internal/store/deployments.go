@@ -40,7 +40,8 @@ type Deployment struct {
 	ServerName    string // filled on read
 	Status        string
 	Trigger       string // manual | webhook
-	TriggeredBy   string // token name, "github", ...
+	TriggeredBy   string // who it is for: caller-supplied, else the token name, "github:<pusher>", ...
+	Token         string // name of the API token that requested it ("" for webhooks)
 	Revision      string // what was asked for: sha, branch or tag
 	StartRevision string // server's revision when the deploy started ("" = first deploy)
 	EndRevision   string // resolved commit sha being deployed
@@ -75,7 +76,7 @@ type FileChange struct {
 }
 
 const deploymentCols = `d.id, d.project_id, d.server_id, p.name, s.name, d.status, d.trigger, d.triggered_by,
-	d.revision, d.start_revision, d.end_revision, d.failed_step, d.error, d.cancel_requested,
+	d.token, d.revision, d.start_revision, d.end_revision, d.failed_step, d.error, d.cancel_requested,
 	d.queued_at, d.started_at, d.finished_at`
 
 const deploymentFrom = ` FROM deployments d JOIN projects p ON p.id = d.project_id JOIN servers s ON s.id = d.server_id`
@@ -87,7 +88,7 @@ func scanDeployment(sc interface{ Scan(...any) error }) (*Deployment, error) {
 		queued, started, finished sql.NullString
 	)
 	if err := sc.Scan(&d.ID, &d.ProjectID, &d.ServerID, &d.ProjectName, &d.ServerName, &d.Status, &d.Trigger,
-		&d.TriggeredBy, &d.Revision, &d.StartRevision, &d.EndRevision, &d.FailedStep, &d.Error, &cancel,
+		&d.TriggeredBy, &d.Token, &d.Revision, &d.StartRevision, &d.EndRevision, &d.FailedStep, &d.Error, &cancel,
 		&queued, &started, &finished); err != nil {
 		return nil, mapErr(err)
 	}
@@ -102,8 +103,8 @@ func (s *Store) CreateDeployment(ctx context.Context, d *Deployment, steps []str
 	t := now()
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `INSERT INTO deployments (project_id, server_id, status, trigger, triggered_by,
-			revision, start_revision, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			d.ProjectID, d.ServerID, StatusQueued, d.Trigger, d.TriggeredBy, d.Revision, d.StartRevision, fmtTime(t))
+			token, revision, start_revision, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.ProjectID, d.ServerID, StatusQueued, d.Trigger, d.TriggeredBy, d.Token, d.Revision, d.StartRevision, fmtTime(t))
 		if err != nil {
 			return mapErr(err)
 		}

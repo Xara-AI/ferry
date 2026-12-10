@@ -4,6 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/remote"
@@ -19,10 +22,19 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Revision string `json:"revision"`
+		Revision    string  `json:"revision"`
+		TriggeredBy *string `json:"triggered_by"`
 	}
 	if !decodeOptional(w, r, &in) {
 		return
+	}
+	by := tokenName(r)
+	if in.TriggeredBy != nil {
+		if msg := validTriggeredBy(*in.TriggeredBy); msg != "" {
+			fieldErrors{"triggered_by": msg}.write(w)
+			return
+		}
+		by = *in.TriggeredBy
 	}
 	if p.Paused {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "project is paused", "reason": p.PausedReason})
@@ -33,7 +45,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.mgr.Enqueue(r.Context(), deploy.Request{Server: v, Revision: in.Revision,
-		Trigger: deploy.TriggerManual, TriggeredBy: tokenName(r)})
+		Trigger: deploy.TriggerManual, TriggeredBy: by, Token: tokenName(r)})
 	if errors.Is(err, deploy.ErrClosed) {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -198,6 +210,27 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]string{"action": f.Action, "path": f.Path})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": out})
+}
+
+// maxTriggeredBy is the longest triggered_by accepted, in characters.
+const maxTriggeredBy = 100
+
+// validTriggeredBy returns why v is not acceptable as triggered_by, or "".
+// It is stored as given, so it must be printable: no control characters
+// that could forge log lines or break a UI.
+func validTriggeredBy(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "must not be empty (leave it out to use the token name)"
+	}
+	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > maxTriggeredBy {
+		return "must be valid text of at most 100 characters"
+	}
+	for _, r := range v {
+		if !unicode.IsPrint(r) {
+			return "must contain printable characters only"
+		}
+	}
+	return ""
 }
 
 func intQuery(w http.ResponseWriter, r *http.Request, name string, def, lo, hi int) (int, bool) {

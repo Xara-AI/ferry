@@ -419,6 +419,7 @@ type GenericDeployment struct {
 	StartRevision string     `json:"start_revision"`
 	EndRevision   string     `json:"end_revision"`
 	Trigger       string     `json:"trigger"`
+	TriggeredBy   string     `json:"triggered_by"`
 	StartedAt     *time.Time `json:"started_at"`
 	FinishedAt    *time.Time `json:"finished_at"`
 	DurationMS    *int64     `json:"duration_ms"`
@@ -438,7 +439,7 @@ func Payload(format, event string, d *store.Deployment) ([]byte, error) {
 		g := GenericPayload{Event: event, Deployment: GenericDeployment{
 			ID: d.ID, Project: d.ProjectName, Server: d.ServerName, Status: d.Status,
 			StartRevision: d.StartRevision, EndRevision: d.EndRevision, Trigger: d.Trigger,
-			StartedAt: tp(d.StartedAt), FinishedAt: tp(d.FinishedAt), FailedStep: d.FailedStep,
+			TriggeredBy: d.TriggeredBy, StartedAt: tp(d.StartedAt), FinishedAt: tp(d.FinishedAt), FailedStep: d.FailedStep,
 		}}
 		if !d.StartedAt.IsZero() && !d.FinishedAt.IsZero() {
 			ms := d.FinishedAt.Sub(d.StartedAt).Milliseconds()

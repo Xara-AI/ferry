@@ -384,6 +384,12 @@ Decisions made while building it, where the spec left room:
 - **Delivery timestamps** (`next_attempt_at`, `created_at` of deliveries)
   are stored with a fixed nine-digit fraction, because they are compared
   as text in SQL and RFC 3339 with trimmed zeros does not sort.
+- **Attribution.** `triggered_by` must not be blank and is checked with
+  `unicode.IsPrint` (no newlines or tabs: it lands in log lines). Webhook
+  deploys store an empty `token`. The queued log line reads
+  `(by <triggered_by>, token <token>)`, the token part only when it
+  differs. The generic payload gains `triggered_by`; the discord
+  `deployment.started` text already named it.
 - **Notifier interface.** `deploy.Notifier.Notify` returns the number of
   deliveries queued; the `notify` step message is `queued N deliveries`.
 

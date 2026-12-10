@@ -341,7 +341,7 @@ POST   /v1/deliveries/{id}/redeliver                  send a stored delivery aga
 
   ```json
   {"event": "deployment.succeeded", "deployment": {"id": 12, "project": "site", "server": "production",
-   "status": "succeeded", "start_revision": "...", "end_revision": "...", "trigger": "webhook",
+   "status": "succeeded", "start_revision": "...", "end_revision": "...", "trigger": "webhook", "triggered_by": "github:octocat",
    "started_at": "...", "finished_at": "...", "duration_ms": 41873, "failed_step": ""}}
   ```
 
@@ -425,13 +425,20 @@ A receiver that acts on deliveries (billing, CI, audit) should also skip an
 ### Operation (operate)
 
 ```
-POST   /v1/projects/{p}/servers/{s}/deploy            {"revision": "main"} -> 202 {"id": 12, "status": "queued"}
+POST   /v1/projects/{p}/servers/{s}/deploy            {"revision": "main", "triggered_by": "Ada"} -> 202 {"id": 12, "status": "queued"}
 GET    /v1/projects/{p}/servers/{s}/preview?revision= -> files that would change, nothing deployed
 POST   /v1/deployments/{id}/cancel                    -> 202, or 409 if already finished
 ```
 
 - `revision` is a sha, branch or tag; empty means the server's branch.
   Older commits work too: that is a rollback.
+- `triggered_by` (optional, up to 100 printable characters) names who the
+  deploy is for, when a front end deploys for many people with one token.
+  It is stored as given and shown as the deployment's `triggered_by`, in
+  the log's "queued" line and in notification payloads; the token's name
+  is kept separately as `token`, so the audit trail has both. Without it,
+  `triggered_by` is the token's name.
+- A paused project answers 409 (see "Pausing a project").
 - Preview: `{"start_revision", "end_revision", "full_upload", "uploads": [...], "deletes": [...], "build_outputs": [...]}`.
 - Cancel is honored between steps, between commands and between files,
   never in the middle of a command. A cancelled deployment ends as
@@ -455,7 +462,7 @@ GET    /v1/deployments/{id}/files
   {
     "id": 12, "project": "site", "server": "production",
     "status": "succeeded", "cancelled": false,
-    "trigger": "webhook", "triggered_by": "github:octocat",
+    "trigger": "webhook", "triggered_by": "github:octocat", "token": "",
     "revision": "9b0e7d2...", "start_revision": "4f2c1a9...", "end_revision": "9b0e7d2...",
     "failed_step": "", "error": "",
     "queued_at": "...", "started_at": "...", "finished_at": "...", "duration_ms": 41873,
@@ -464,6 +471,9 @@ GET    /v1/deployments/{id}/files
   }
   ```
 
+  `triggered_by` is who the deploy is for (the caller's `triggered_by`,
+  else the token's name, or `github:<pusher>` for a push); `token` is the
+  API token that asked for it, empty for webhook deploys.
   `status`: `queued`, `running`, `succeeded`, `failed`. Steps, always all
   ten, in order: `queue`, `notify`, `preflight`, `fetch`, `checkout`,
   `build`, `before_commands`, `transfer`, `after_commands`, `finish`, each

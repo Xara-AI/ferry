@@ -182,7 +182,8 @@ type Request struct {
 	Server      *store.Server
 	Revision    string // "" = the server's branch
 	Trigger     string
-	TriggeredBy string
+	TriggeredBy string // who it is for
+	Token       string // API token that asked for it, "" for webhooks
 }
 
 // Enqueue records a queued deployment and schedules it.
@@ -199,7 +200,7 @@ func (m *Manager) Enqueue(ctx context.Context, r Request) (*store.Deployment, er
 	}
 	d := &store.Deployment{
 		ProjectID: r.Server.ProjectID, ServerID: r.Server.ID,
-		Trigger: r.Trigger, TriggeredBy: r.TriggeredBy, Revision: rev,
+		Trigger: r.Trigger, TriggeredBy: r.TriggeredBy, Token: r.Token, Revision: rev,
 		StartRevision: r.Server.CurrentRevision,
 	}
 	if err := m.st.CreateDeployment(ctx, d, Steps); err != nil {
@@ -362,10 +363,14 @@ func (m *Manager) Wait() {
 }
 
 func triggeredBy(d *store.Deployment) string {
-	if d.TriggeredBy == "" {
-		return "unknown"
+	by := "unknown"
+	if d.TriggeredBy != "" {
+		by = "by " + d.TriggeredBy
 	}
-	return "by " + d.TriggeredBy
+	if d.Token != "" && d.Token != d.TriggeredBy {
+		by += ", token " + d.Token
+	}
+	return by
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }

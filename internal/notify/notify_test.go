@@ -225,8 +225,11 @@ func TestNotify_QueuesThenDelivers(t *testing.T) {
 	var raw map[string]any
 	_ = json.Unmarshal(generic.body(0), &raw)
 	dep := raw["deployment"].(map[string]any)
+	if dep["triggered_by"] != "github:octo" {
+		t.Errorf("triggered_by = %v", dep["triggered_by"])
+	}
 	for _, k := range []string{"id", "project", "server", "status", "start_revision", "end_revision", "trigger",
-		"started_at", "finished_at", "duration_ms", "failed_step"} {
+		"triggered_by", "started_at", "finished_at", "duration_ms", "failed_step"} {
 		if _, ok := dep[k]; !ok {
 			t.Errorf("generic payload misses %s", k)
 		}
