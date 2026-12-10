@@ -23,9 +23,9 @@ func openLog(dataDir string, id int64) (*os.File, error) {
 	return os.OpenFile(LogPath(dataDir, id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 }
 
-// appendLog writes a ferry-generated line (never command output, so it
+// AppendLog writes a ferry-generated line (never command output, so it
 // needs no redaction) to a deployment log, best effort.
-func appendLog(dataDir string, id int64, s string) {
+func AppendLog(dataDir string, id int64, s string) {
 	f, err := openLog(dataDir, id)
 	if err != nil {
 		return

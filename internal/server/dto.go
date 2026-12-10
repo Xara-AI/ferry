@@ -165,6 +165,31 @@ func toNotification(n *store.Notification, project string) notificationDTO {
 		Events: n.Events, Enabled: n.Enabled, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 }
 
+type deliveryDTO struct {
+	ID             int64      `json:"id"`
+	DeliveryID     string     `json:"delivery_id"` // the X-Ferry-Delivery header
+	NotificationID int64      `json:"notification_id"`
+	DeploymentID   int64      `json:"deployment_id"`
+	Event          string     `json:"event"`
+	Status         string     `json:"status"` // pending | delivered | failed
+	Attempts       int        `json:"attempts"`
+	LastStatus     int        `json:"last_status"` // last HTTP status, 0 = no response
+	LastError      string     `json:"last_error"`
+	NextAttemptAt  *time.Time `json:"next_attempt_at"` // set while pending
+	DeliveredAt    *time.Time `json:"delivered_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+func toDelivery(d *store.Delivery) deliveryDTO {
+	out := deliveryDTO{ID: d.ID, DeliveryID: d.UID, NotificationID: d.NotificationID, DeploymentID: d.DeploymentID,
+		Event: d.Event, Status: d.Status, Attempts: d.Attempts, LastStatus: d.LastStatus, LastError: d.LastError,
+		DeliveredAt: timePtr(d.DeliveredAt), CreatedAt: d.CreatedAt}
+	if d.Status == store.DeliveryPending {
+		out.NextAttemptAt = timePtr(d.NextAttemptAt)
+	}
+	return out
+}
+
 type stepDTO struct {
 	Name       string     `json:"name"`
 	Status     string     `json:"status"`

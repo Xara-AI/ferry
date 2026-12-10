@@ -210,3 +210,59 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *Server) handleListDeliveries(w http.ResponseWriter, r *http.Request) {
+	n, ok := s.notification(w, r)
+	if !ok {
+		return
+	}
+	limit, ok := intQuery(w, r, "limit", 50, 1, 500)
+	if !ok {
+		return
+	}
+	var before int64
+	if b := r.URL.Query().Get("before"); b != "" {
+		v, err := strconv.ParseInt(b, 10, 64)
+		if err != nil {
+			fieldErrors{"before": "must be a delivery id"}.write(w)
+			return
+		}
+		before = v
+	}
+	list, err := s.st.ListDeliveries(r.Context(), n.ID, before, limit)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	out := make([]deliveryDTO, 0, len(list))
+	for _, d := range list {
+		out = append(out, toDelivery(d))
+	}
+	resp := map[string]any{"deliveries": out}
+	if len(list) == limit {
+		resp["next_before"] = list[len(list)-1].ID
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRedeliver(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "delivery not found")
+		return
+	}
+	if s.tester == nil {
+		writeError(w, http.StatusNotImplemented, "notifications are not available")
+		return
+	}
+	d, err := s.tester.Redeliver(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "delivery not found")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toDelivery(d))
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,7 +22,11 @@ import (
 func TestNotifications_DeliveredAndFailuresNeverFailDeploy(t *testing.T) {
 	h := newHarness(t, true)
 	h.mgr.Close(time.Second)
-	h.mgr = NewManager(h.st, gitrepo.New(h.dataDir), Options{DataDir: h.dataDir, Notifier: notify.New(h.st, nil)})
+	disp := notify.New(h.st, slog.New(slog.DiscardHandler))
+	disp.SetDeploymentLog(func(id int64, line string) { AppendLog(h.dataDir, id, line) })
+	disp.Start()
+	t.Cleanup(disp.Close)
+	h.mgr = NewManager(h.st, gitrepo.New(h.dataDir), Options{DataDir: h.dataDir, Notifier: disp})
 	if err := h.mgr.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -58,16 +63,31 @@ func TestNotifications_DeliveredAndFailuresNeverFailDeploy(t *testing.T) {
 	h.src.Commit("one")
 	d := h.deploy("main")
 	expectSucceeded(t, h, d)
+	for _, s := range d.Steps {
+		if s.Name == StepNotify && s.Message != "queued 2 deliveries" {
+			t.Errorf("notify step message = %q", s.Message)
+		}
+	}
 
-	mu.Lock()
-	got := strings.Join(events, ",")
-	mu.Unlock()
+	// Delivery is asynchronous: wait for the worker.
+	var got, log string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got = strings.Join(events, ",")
+		mu.Unlock()
+		log = h.log(d.ID)
+		if strings.Count(log, "not retrying") == 2 && strings.Count(got, ",") == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if got != "deployment.started:running,deployment.succeeded:succeeded" {
 		t.Errorf("events = %s", got)
 	}
-	log := h.log(d.ID)
-	if !strings.Contains(log, "failed (deployment.started): webhook answered HTTP 400") {
-		t.Errorf("delivery failure not logged on the deployment:\n%s", log)
+	if !strings.Contains(log, "deployment.started failed, not retrying: HTTP 400") ||
+		!strings.Contains(log, "delivered deployment.succeeded") {
+		t.Errorf("delivery outcomes not logged on the deployment:\n%s", log)
 	}
 	if strings.Contains(log, "BadHookToken0000") {
 		t.Error("webhook URL leaked into the deployment log")

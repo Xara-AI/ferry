@@ -18,9 +18,11 @@ import (
 	"github.com/Xara-AI/ferry/internal/store"
 )
 
-// Tester sends a sample notification (implemented by internal/notify).
-type Tester interface {
+// Notifier is the notification side the API drives (implemented by
+// internal/notify): sending a test, and queueing a redelivery.
+type Notifier interface {
 	Test(ctx context.Context, n *store.Notification) error
+	Redeliver(ctx context.Context, deliveryID int64) (*store.Delivery, error)
 }
 
 // Server is the ferry HTTP API.
@@ -29,12 +31,12 @@ type Server struct {
 	logger *slog.Logger
 	st     *store.Store
 	mgr    *deploy.Manager
-	tester Tester
+	tester Notifier
 }
 
-// New builds a Server. tester may be nil (the notification test endpoint
-// then answers 501).
-func New(cfg *config.Config, logger *slog.Logger, st *store.Store, mgr *deploy.Manager, tester Tester) *Server {
+// New builds a Server. tester may be nil (the notification test and
+// redeliver endpoints then answer 501).
+func New(cfg *config.Config, logger *slog.Logger, st *store.Store, mgr *deploy.Manager, tester Notifier) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -110,6 +112,8 @@ func (s *Server) Handler() http.Handler {
 	h("PATCH /v1/notifications/{id}", admin, s.handleUpdateNotification)
 	h("DELETE /v1/notifications/{id}", admin, s.handleDeleteNotification)
 	h("POST /v1/notifications/{id}/test", admin, s.handleTestNotification)
+	h("GET /v1/notifications/{id}/deliveries", admin, s.handleListDeliveries)
+	h("POST /v1/deliveries/{id}/redeliver", admin, s.handleRedeliver)
 
 	h("POST /v1/projects/{p}/servers/{s}/deploy", operate, s.handleDeploy)
 	h("GET /v1/projects/{p}/servers/{s}/preview", operate, s.handlePreview)

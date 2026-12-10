@@ -175,8 +175,8 @@ func (p *pipeline) notifyStarted(ctx context.Context) (string, error) {
 	if p.m.opts.Notifier == nil {
 		return "no notifier configured", nil
 	}
-	p.m.opts.Notifier.Notify(ctx, EventStarted, p.snapshot(), p.log)
-	return "", nil
+	n := p.m.opts.Notifier.Notify(ctx, EventStarted, p.snapshot(), p.log)
+	return fmt.Sprintf("queued %d deliveries", n), nil
 }
 
 // preflight checks everything it can without touching the server: the

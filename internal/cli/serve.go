@@ -47,7 +47,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	notifier, tester := buildNotifier(st, logger)
+	notifier := buildNotifier(st, logger, cfg.DataDir)
 	mgr := deploy.NewManager(st, gitrepo.New(cfg.DataDir), deploy.Options{
 		DataDir: cfg.DataDir, Concurrency: cfg.Concurrency, Retention: cfg.LogRetention,
 		Logger: logger, Notifier: notifier,
@@ -58,16 +58,18 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if err := mgr.Start(ctx); err != nil {
 		return err
 	}
+	notifier.Start() // sends deliveries left pending by a previous run, too
 	logger.Info("ferry starting", "version", version.Version, "data_dir", cfg.DataDir, "concurrency", cfg.Concurrency)
 	if cfg.PublicURL == "" {
 		logger.Warn("public_url is not set: webhook URLs shown by the API will be relative paths")
 	}
 
-	err = server.New(cfg, logger, st, mgr, tester).Run(ctx, cfg.Listen)
+	err = server.New(cfg, logger, st, mgr, notifier).Run(ctx, cfg.Listen)
 	if mgr.Active() {
 		logger.Info("waiting for running deployments", "grace", shutdownGrace.String())
 	}
 	mgr.Close(shutdownGrace)
+	notifier.Close() // after the manager: its final notifications are queued by then
 	return err
 }
 

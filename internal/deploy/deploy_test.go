@@ -690,7 +690,7 @@ func TestRetentionPrunesDeploymentsAndLogs(t *testing.T) {
 
 func TestReadLogOffsets(t *testing.T) {
 	dir := t.TempDir()
-	appendLog(dir, 1, "hello world")
+	AppendLog(dir, 1, "hello world")
 	b, next, err := ReadLog(dir, 1, 0, 5)
 	if err != nil || string(b) != "hello" || next != 5 {
 		t.Fatalf("got %q %d %v", b, next, err)

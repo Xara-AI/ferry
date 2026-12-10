@@ -184,6 +184,19 @@ func now() time.Time { return time.Now().UTC() }
 
 func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
+// sortableTime formats t with a fixed width (nine fractional digits), so
+// that SQL comparisons of the text order like the times. fmtTime trims
+// trailing zeros, which is fine for display but not for "<=" in a query.
+// parseTime reads both.
+func sortableTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
+func nullSortableTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return sortableTime(t)
+}
+
 // nullTime maps the zero time to NULL.
 func nullTime(t time.Time) any {
 	if t.IsZero() {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -34,7 +35,11 @@ type api struct {
 	bodies []string          // every response body seen
 }
 
-func newAPI(t *testing.T) *api {
+func newAPI(t *testing.T) *api { return newAPIWith(t, false) }
+
+// newAPIWith builds the API; withNotify wires a started notification
+// dispatcher into the pipeline and the API, as ferry serve does.
+func newAPIWith(t *testing.T, withNotify bool) *api {
 	t.Helper()
 	dataDir := t.TempDir()
 	st, err := store.Open(dataDir)
@@ -42,7 +47,16 @@ func newAPI(t *testing.T) *api {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	mgr := deploy.NewManager(st, gitrepo.New(dataDir), deploy.Options{DataDir: dataDir})
+	opts := deploy.Options{DataDir: dataDir}
+	var notifier Notifier
+	if withNotify {
+		disp := notify.New(st, slog.New(slog.DiscardHandler))
+		disp.SetDeploymentLog(func(id int64, line string) { deploy.AppendLog(dataDir, id, line) })
+		disp.Start()
+		t.Cleanup(disp.Close)
+		opts.Notifier, notifier = disp, disp
+	}
+	mgr := deploy.NewManager(st, gitrepo.New(dataDir), opts)
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +64,7 @@ func newAPI(t *testing.T) *api {
 	cfg := config.Default()
 	cfg.DataDir, cfg.PublicURL = dataDir, "https://ferry.example.com"
 	a := &api{t: t, st: st, mgr: mgr, tokens: map[string]string{}}
-	a.srv = httptest.NewServer(New(cfg, nil, st, mgr, nil).Handler())
+	a.srv = httptest.NewServer(New(cfg, nil, st, mgr, notifier).Handler())
 	t.Cleanup(a.srv.Close)
 	for _, scope := range []string{store.ScopeRead, store.ScopeOperate, store.ScopeAdmin} {
 		tok := store.NewSecret("ferry_")

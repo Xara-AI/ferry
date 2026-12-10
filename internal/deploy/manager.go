@@ -54,10 +54,11 @@ const (
 // own timeout.
 const DefaultCommandTimeout = 10 * time.Minute
 
-// Notifier delivers deployment events. Delivery problems are written to
-// log (the deployment log) and never fail the deployment.
+// Notifier queues deployment events for delivery and returns how many
+// deliveries it queued. It must not wait on receivers: delivery happens in
+// the background, and its problems never fail the deployment.
 type Notifier interface {
-	Notify(ctx context.Context, event string, d *store.Deployment, log io.Writer)
+	Notify(ctx context.Context, event string, d *store.Deployment, log io.Writer) int
 }
 
 // Options configure a Manager.
@@ -173,7 +174,7 @@ func (m *Manager) failInterrupted(ctx context.Context, d *store.Deployment) {
 	d.Status, d.FinishedAt, d.FailedStep = store.StatusFailed, now, failed
 	d.Error = "ferry restarted while this deployment was running; the server may hold a partial transfer, deploy again"
 	_ = m.st.UpdateDeployment(ctx, d)
-	appendLog(m.opts.DataDir, d.ID, "\n==> "+d.Error+"\n")
+	AppendLog(m.opts.DataDir, d.ID, "\n==> "+d.Error+"\n")
 }
 
 // Request asks for one deployment.
@@ -209,7 +210,7 @@ func (m *Manager) Enqueue(ctx context.Context, r Request) (*store.Deployment, er
 	if err := m.st.UpdateStep(ctx, d.ID, d.Steps[0]); err != nil {
 		return nil, err
 	}
-	appendLog(m.opts.DataDir, d.ID, fmt.Sprintf("==> [%s] queued: %s deploy of %s (%s)\n",
+	AppendLog(m.opts.DataDir, d.ID, fmt.Sprintf("==> [%s] queued: %s deploy of %s (%s)\n",
 		stamp(d.QueuedAt), d.Trigger, rev, triggeredBy(d)))
 
 	m.mu.Lock()
@@ -307,7 +308,7 @@ func (m *Manager) Cancel(ctx context.Context, id int64) error {
 		_ = m.st.UpdateStep(ctx, id, s)
 	}
 	d.Status, d.FinishedAt, d.FailedStep, d.Error = store.StatusFailed, now, StepQueue, "cancelled while queued"
-	appendLog(m.opts.DataDir, id, fmt.Sprintf("==> [%s] cancelled while queued\n", stamp(now)))
+	AppendLog(m.opts.DataDir, id, fmt.Sprintf("==> [%s] cancelled while queued\n", stamp(now)))
 	return m.st.UpdateDeployment(ctx, d)
 }
 

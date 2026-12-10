@@ -143,7 +143,7 @@ variable.
 ### Data directory and backups
 
 ```
-<data_dir>/ferry.db           setup, private keys, history, token hashes (mode 0600)
+<data_dir>/ferry.db           setup, private keys, history, pending deliveries, token hashes (mode 0600)
 <data_dir>/logs/<id>.log      one log per deployment
 <data_dir>/repos/<p>.git      bare mirrors (re-creatable)
 <data_dir>/known_hosts        pinned git host keys (github.com is pre-seeded)
@@ -325,7 +325,9 @@ GET    /v1/notifications
 POST   /v1/notifications                              {"url","format","project","name","events","enabled","secret"}
 PATCH  /v1/notifications/{id}
 DELETE /v1/notifications/{id}
-POST   /v1/notifications/{id}/test                    sends a sample: {"ok": true} or {"ok": false, "error": "..."}
+POST   /v1/notifications/{id}/test                    sends a sample now: {"ok": true} or {"ok": false, "error": "..."}
+GET    /v1/notifications/{id}/deliveries?limit=&before=   delivery history, newest first (admin)
+POST   /v1/deliveries/{id}/redeliver                  send a stored delivery again (admin) -> 202
 ```
 
 - `format`: `generic` or `discord`. `project`: a project name, or empty
@@ -344,8 +346,50 @@ POST   /v1/notifications/{id}/test                    sends a sample: {"ok": tru
   ```
 
 - `discord` posts `{"content": "Deployed **site** to **production**: 4f2c1a9..9b0e7d2 in 42s (#12)"}`.
-- A delivery that fails (after one retry on network errors, 5xx and 429)
-  is written to the deployment's log and never fails the deployment.
+
+#### Delivery
+
+Delivery is durable and runs in the background, so a deployment never
+waits on a receiver and never fails because of one:
+
+- When an event happens, ferry stores one delivery per matching enabled
+  notification, with the exact request body, and moves on. The `notify`
+  step (and `finish`) only records "queued N deliveries".
+- A worker inside `ferry serve` sends due deliveries, a few at a time.
+  A 2xx is success. A 4xx other than 408 and 429 is permanent: no
+  retries. Network errors, 408, 429 and 5xx are retried after 30s, 2m,
+  10m, 30m and 1h, then given up: 6 attempts over about 1h45m. A
+  `Retry-After` on a 429 or 503 is honored when it asks for less than the
+  next scheduled wait.
+- Every attempt sends identical bytes with the same `X-Ferry-Delivery`, so
+  the signature stays valid and receivers can deduplicate.
+- Outcomes are written to the deployment's log as they happen
+  (`notification "billing" (#3, generic): delivered deployment.succeeded`,
+  `... gave up on deployment.failed after 6 attempts: HTTP 502`). The
+  webhook URL is never written.
+- Deliveries survive a restart: pending ones, and overdue ones, are sent
+  when ferry starts again.
+- They are deleted together with their deployment (`log_retention`), and
+  delivered ones older than 30 days in any case.
+
+A delivery, from the history endpoint (payloads are not returned):
+
+```json
+{
+  "id": 41, "delivery_id": "5f0c2a1e-7b9d-4c3e-8a21-0d6e4b1f9c72",
+  "notification_id": 3, "deployment_id": 12, "event": "deployment.succeeded",
+  "status": "pending", "attempts": 2, "last_status": 502, "last_error": "HTTP 502",
+  "next_attempt_at": "...", "delivered_at": null, "created_at": "..."
+}
+```
+
+`status` is `pending`, `delivered` or `failed`; `next_attempt_at` is set
+only while pending. `delivery_id` is the `X-Ferry-Delivery` header. A full
+page carries `next_before`, as for deployments. Redeliver sends the stored
+body again now, as a new delivery with a new `delivery_id`, and answers
+with it; a receiver that deduplicates on the deployment id in the payload
+is unaffected. The test endpoint sends once, right away, and stores
+nothing.
 
 #### Verifying deliveries
 
@@ -456,7 +500,7 @@ Every deployment runs the same ten steps and records each one:
 
 1. **queue**: wait until the server is free (one deployment per server, the
    rest queue in order) and a global slot is free (`concurrency`).
-2. **notify**: send `deployment.started`.
+2. **notify**: queue `deployment.started` for delivery (see "Delivery").
 3. **preflight**: the repo is readable with the deploy key, SSH works, and
    the server presents the confirmed host key. Nothing has been touched yet.
 4. **fetch**: update the project's bare mirror, resolve the revision to a
@@ -482,11 +526,11 @@ Every deployment runs the same ten steps and records each one:
 9. **after_commands** over SSH (typically migrations, then a cache clear).
 10. **finish**: on success the server's current revision becomes the
     deployed commit. The checkout is removed, `deployment.succeeded` or
-    `deployment.failed` is sent, and history beyond `log_retention` is
+    `deployment.failed` is queued, and history beyond `log_retention` is
     pruned.
 
 Every stored secret (webhook secrets, notification URLs and their tokens,
-passwords in repo URLs) is masked as `****` in deployment logs, including
+notification signing secrets, passwords in repo URLs) is masked as `****` in deployment logs, including
 when a command prints it.
 
 ferry only deletes what git deleted. Anything on the server that git never

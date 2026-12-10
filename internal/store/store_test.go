@@ -423,3 +423,85 @@ func TestSecretValues(t *testing.T) {
 		t.Errorf("missing secrets: %v", want)
 	}
 }
+
+func TestDeliveries(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	p := &Project{Name: "p", RepoURL: "x", DeployKeyPrivate: fakeKey, WebhookSecret: "w"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	v := &Server{ProjectID: p.ID, Name: "s", Host: "h", User: "u", SSHKeyPrivate: fakeKey, RemotePath: "r", Branch: "main"}
+	if err := s.CreateServer(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	n := &Notification{URL: "https://example.com/hook", Format: "generic", Enabled: true}
+	if err := s.CreateNotification(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	var deps []*Deployment
+	for i := 0; i < 3; i++ {
+		d := &Deployment{ProjectID: p.ID, ServerID: v.ID, Trigger: "manual", Revision: "main"}
+		if err := s.CreateDeployment(ctx, d, []string{"queue"}); err != nil {
+			t.Fatal(err)
+		}
+		d.Status, d.FinishedAt = StatusSucceeded, time.Now()
+		if err := s.UpdateDeployment(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		deps = append(deps, d)
+	}
+
+	// Due order holds across the whole-second edge, where RFC 3339 with
+	// trimmed zeros would sort "...:05Z" after "...:05.1Z".
+	base := time.Date(2026, 1, 1, 0, 0, 5, 0, time.UTC)
+	whole := &Delivery{UID: "u1", NotificationID: n.ID, DeploymentID: deps[0].ID, Event: "e", Payload: []byte("{}"), NextAttemptAt: base}
+	frac := &Delivery{UID: "u2", NotificationID: n.ID, DeploymentID: deps[1].ID, Event: "e", Payload: []byte(`{"a":1}`),
+		NextAttemptAt: base.Add(100 * time.Millisecond)}
+	later := &Delivery{UID: "u3", NotificationID: n.ID, DeploymentID: deps[2].ID, Event: "e", Payload: []byte("{}"),
+		NextAttemptAt: base.Add(time.Hour)}
+	for _, d := range []*Delivery{frac, whole, later} {
+		if err := s.CreateDelivery(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreateDelivery(ctx, &Delivery{UID: "u1", NotificationID: n.ID, DeploymentID: deps[0].ID, Event: "e",
+		Payload: []byte("{}")}); err != ErrConflict {
+		t.Errorf("duplicate uid: %v", err)
+	}
+	due, err := s.DueDeliveries(ctx, base.Add(time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 2 || due[0].UID != "u1" || due[1].UID != "u2" || string(due[1].Payload) != `{"a":1}` {
+		t.Fatalf("due = %+v", due)
+	}
+	if next, ok, err := s.NextDeliveryAt(ctx); err != nil || !ok || !next.Equal(base) {
+		t.Errorf("next = %s %v %v", next, ok, err)
+	}
+
+	// A delivered one is pruned after the cutoff, pending ones never are.
+	whole.Status, whole.Attempts, whole.LastStatus, whole.DeliveredAt, whole.NextAttemptAt =
+		DeliveryDelivered, 1, 200, time.Now(), time.Time{}
+	if err := s.UpdateDelivery(ctx, whole); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := s.PruneDeliveries(ctx, time.Now().Add(-time.Hour)); err != nil || c != 0 {
+		t.Errorf("prune of recent: %d %v", c, err)
+	}
+	if c, err := s.PruneDeliveries(ctx, time.Now().Add(time.Hour)); err != nil || c != 1 {
+		t.Errorf("prune: %d %v", c, err)
+	}
+
+	// Deliveries go with their deployment (retention).
+	if _, err := s.PruneDeployments(ctx, v.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	left, err := s.ListDeliveries(ctx, n.ID, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0].UID != "u3" || left[0].Payload != nil {
+		t.Errorf("after retention: %+v", left)
+	}
+}

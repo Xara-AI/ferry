@@ -312,8 +312,9 @@ end_revision, trigger, started_at, finished_at, duration_ms, failed_step}}`.
 are logged on the deployment, never fail it.
 
 Notification details (M8): a new notification subscribes to all three
-events unless told otherwise. Each delivery has a 10 s timeout and one
-retry on a network error, 5xx or 429 (not on other 4xx). Failure lines in
+events unless told otherwise. Each delivery attempt has a 10 s timeout.
+(Since v0.2, delivery is durable and retried on a schedule: see the v0.2
+section.) Failure lines in
 the deployment log never contain the webhook URL. The `discord` body also
 sets `allowed_mentions: {parse: []}`, so commit text or errors can never
 ping anyone. `POST /v1/notifications/{id}/test` sends a sample with event
@@ -367,6 +368,24 @@ Decisions made while building it, where the spec left room:
   `deployment.started` never went out). `{"paused": false}` without a
   `paused_reason` in the same request clears the reason. The pause is read
   when a deployment leaves the queue, after settings are reloaded.
+- **Delivery ids.** `X-Ferry-Delivery` is a random UUID v4 stored with the
+  delivery (`uid`); the API returns it as `delivery_id` next to the
+  integer `id` used in URLs. The test endpoint sends once, synchronously,
+  with a fresh id, and stores nothing.
+- **Delivery worker.** Up to 4 sends at once. A picked delivery is leased
+  (its `next_attempt_at` moves 15 s ahead) before it is sent, so it is not
+  picked twice and a crash mid-send just makes it due again later.
+  Shutdown stops picking and waits for sends in flight (each at most
+  10 s); `ferry serve` closes the worker after the deploy manager, so the
+  final notifications of running deployments are queued first. Deliveries
+  are only stored for deployment events (they reference a deployment).
+  A delivery whose notification is disabled after it was queued is still
+  sent; one whose notification is deleted goes with it.
+- **Delivery timestamps** (`next_attempt_at`, `created_at` of deliveries)
+  are stored with a fixed nine-digit fraction, because they are compared
+  as text in SQL and RFC 3339 with trimmed zeros does not sort.
+- **Notifier interface.** `deploy.Notifier.Notify` returns the number of
+  deliveries queued; the `notify` step message is `queued N deliveries`.
 
 ## Open Questions
 
