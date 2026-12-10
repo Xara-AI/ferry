@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.3.0 (2026-12-10)
+
+Fast transfers. A deploy that changes one file no longer re-uploads every
+build output, and large uploads go as one archive. Upgrading from v0.2
+needs nothing: migrations 0007 and 0008 run on start, and new servers and
+existing ones get `transfer_mode: auto`.
+
+### Added
+
+- **Incremental build outputs.** After a successful deploy ferry stores a
+  per-server manifest of the build output files it shipped (path, kind,
+  size, SHA-256). The next deploy uploads only new or changed outputs,
+  skips unchanged ones, and deletes outputs the build no longer produces
+  (never excluded paths or files git tracks). Without a usable manifest
+  (first deploy, no current revision, changed output paths) everything is
+  uploaded and nothing deleted, as before.
+- **`full_build_upload`** deploy option to ignore the manifest once.
+- **Archive transfers.** A deployment with at least
+  `transfer.archive_threshold` uploads (default 200) ships them as one
+  tar.gz, extracted beside the live files and renamed into place file by
+  file. A cached probe checks the server first; any archive problem falls
+  back to per-file SFTP, so hosts without tar still deploy.
+- **`transfer_mode`** on servers (`auto`, `files`, `archive`) and a
+  read-only `archive_probe`.
+- Preview reports `build_pending`, `build_uploads`, `build_deletes`,
+  `build_full_upload`, `build_full_upload_reason` and
+  `build_manifest_files`, and accepts `full_build_upload=true`.
+- The transfer log counts git and build files separately and says which
+  transfer mode was used and why.
+
+### Changed
+
+- Build outputs are no longer uploaded in full on every deploy, and can
+  now be deleted from the server when the build stops producing them.
+- Setting `current_revision` through the API, or changing a server's
+  host, port, user, remote_path or subdirectory, forgets its build
+  manifest (the next deploy uploads every build output).
+
 ## v0.2.0 (2026-12-10)
 
 Makes ferry safe and practical to run behind a front end that serves several
