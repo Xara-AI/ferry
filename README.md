@@ -189,8 +189,17 @@ with build commands fail at the build step with that error, and projects
 without build commands keep deploying. Nothing falls back to unisolated
 builds. `GET /v1/capabilities` reports the mode and the check's outcome.
 
-**Rootless podman (recommended)**: no daemon, no root. On Debian or
-Ubuntu, as root:
+**Rootless podman (recommended)**: no daemon, no root. On a Debian or
+Ubuntu systemd install, `deploy/enable-isolated-builds.sh` does everything
+below, tests podman as the ferry user (with network) before touching
+ferry, and puts the config back if ferry's own check then fails:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Xara-AI/ferry/main/deploy/enable-isolated-builds.sh \
+  | IMAGE=docker.io/library/composer:2 bash
+```
+
+By hand, as root:
 
 ```sh
 apt install -y podman uidmap passt fuse-overlayfs
@@ -216,6 +225,14 @@ container stopped:
 
 ```sh
 pct set <ctid> --features nesting=1,keyctl=1
+```
+
+podman's rootless network (`pasta`) needs `/dev/net/tun`, which an
+unprivileged LXC lacks by default. Add to `/etc/pve/lxc/<ctid>.conf`:
+
+```
+lxc.cgroup2.devices.allow: c 10:200 rwm
+lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 ```
 
 An unprivileged LXC only has 65536 user ids (0 to 65535) to hand out, so
