@@ -188,6 +188,9 @@ type Request struct {
 	Trigger     string
 	TriggeredBy string // who it is for
 	Token       string // API token that asked for it, "" for webhooks
+	// FullBuildUpload ignores the server's build manifest for this one
+	// deployment.
+	FullBuildUpload bool
 }
 
 // Enqueue records a queued deployment and schedules it.
@@ -205,7 +208,7 @@ func (m *Manager) Enqueue(ctx context.Context, r Request) (*store.Deployment, er
 	d := &store.Deployment{
 		ProjectID: r.Server.ProjectID, ServerID: r.Server.ID,
 		Trigger: r.Trigger, TriggeredBy: r.TriggeredBy, Token: r.Token, Revision: rev,
-		StartRevision: r.Server.CurrentRevision,
+		StartRevision: r.Server.CurrentRevision, FullBuildUpload: r.FullBuildUpload,
 	}
 	if err := m.st.CreateDeployment(ctx, d, Steps); err != nil {
 		return nil, err
@@ -217,6 +220,9 @@ func (m *Manager) Enqueue(ctx context.Context, r Request) (*store.Deployment, er
 	}
 	AppendLog(m.opts.DataDir, d.ID, fmt.Sprintf("==> [%s] queued: %s deploy of %s (%s)\n",
 		stamp(d.QueuedAt), d.Trigger, rev, triggeredBy(d)))
+	if d.FullBuildUpload {
+		AppendLog(m.opts.DataDir, d.ID, "full build upload requested: the build manifest is ignored\n")
+	}
 
 	m.mu.Lock()
 	m.pending = append(m.pending, &job{id: d.ID, serverID: d.ServerID})

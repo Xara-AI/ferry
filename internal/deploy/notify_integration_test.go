@@ -77,7 +77,10 @@ func TestNotifications_DeliveredAndFailuresNeverFailDeploy(t *testing.T) {
 		got = strings.Join(events, ",")
 		mu.Unlock()
 		log = h.log(d.ID)
-		if strings.Count(log, "not retrying") == 2 && strings.Count(got, ",") == 1 {
+		// The outcome line is logged after the receiver answers, so wait
+		// for it too, not only for the events.
+		if strings.Count(log, "not retrying") == 2 && strings.Count(got, ",") == 1 &&
+			strings.Contains(log, "delivered deployment.succeeded") {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

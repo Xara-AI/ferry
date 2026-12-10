@@ -25,7 +25,6 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/store"
 )
 
@@ -40,13 +39,10 @@ type Job struct {
 	LocalRoot  string // shipped root on the ferry host: workspace + subdirectory
 	RemoteRoot string // server remote_path; relative paths are relative to the login's home
 
-	Uploads []string // relative to both roots, "/"-separated
+	// Uploads and Deletes are relative to both roots, "/"-separated, and
+	// already filtered (excludes, build manifest) by the caller.
+	Uploads []string
 	Deletes []string
-
-	// BuildOutputs are files or directories (relative to LocalRoot)
-	// produced by the build. They are uploaded in full and never deleted.
-	BuildOutputs []string
-	Exclude      *gitrepo.Excluder // applied to build outputs (git paths are filtered upstream)
 
 	Workers   int                    // 0 = DefaultWorkers
 	Log       io.Writer              // one line per file; nil = discard
@@ -93,52 +89,15 @@ type transfer struct {
 	mkdir sync.Mutex
 }
 
-// collectUploads merges git uploads with expanded build outputs, deduped
-// and sorted.
+// collectUploads dedupes, sorts and validates the uploads.
 func (t *transfer) collectUploads() ([]string, error) {
 	set := map[string]bool{}
+	list := make([]string, 0, len(t.job.Uploads))
 	for _, p := range t.job.Uploads {
-		set[p] = true
-	}
-	for _, out := range t.job.BuildOutputs {
-		rel, err := cleanRel(out)
-		if err != nil {
-			return nil, fmt.Errorf("build output %q: %w", out, err)
-		}
-		root := filepath.Join(t.job.LocalRoot, filepath.FromSlash(rel))
-		info, err := os.Lstat(root)
-		if err != nil {
-			return nil, fmt.Errorf("build output %q: %w", out, err)
-		}
-		if !info.IsDir() {
-			if !t.job.Exclude.Excluded(rel) {
-				set[rel] = true
-			}
+		if set[p] {
 			continue
 		}
-		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			r, err := filepath.Rel(t.job.LocalRoot, p)
-			if err != nil {
-				return err
-			}
-			r = filepath.ToSlash(r)
-			if !t.job.Exclude.Excluded(r) {
-				set[r] = true
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("build output %q: %w", out, err)
-		}
-	}
-	list := make([]string, 0, len(set))
-	for p := range set {
+		set[p] = true
 		if _, err := remoteJoin(t.job.RemoteRoot, p); err != nil {
 			return nil, err
 		}

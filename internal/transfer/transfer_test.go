@@ -13,7 +13,6 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/Xara-AI/ferry/internal/gitrepo"
 	"github.com/Xara-AI/ferry/internal/keys"
 	"github.com/Xara-AI/ferry/internal/remote"
 	"github.com/Xara-AI/ferry/internal/sshtest"
@@ -199,31 +198,26 @@ func TestRun_CancelBetweenFiles(t *testing.T) {
 	}
 }
 
-func TestRun_BuildOutputsUploadedInFull(t *testing.T) {
+func TestRun_DedupesUploads(t *testing.T) {
 	e := newEnv(t)
 	write(t, e.local, "public/build/app.js", "js")
-	write(t, e.local, "public/build/app.css", "css")
-	write(t, e.local, "public/build/stats.log", "excluded")
 	write(t, e.local, "manifest.json", "{}")
-	ex, _ := gitrepo.NewExcluder([]string{"*.log"})
 	var files []string
 	_, err := Run(context.Background(), e.sc, Job{
 		LocalRoot: e.local, RemoteRoot: "www",
-		Uploads:      []string{"manifest.json"},
-		BuildOutputs: []string{"public/build", "manifest.json"},
-		Exclude:      ex,
-		OnFile:       func(fc store.FileChange) { files = append(files, fc.Path) },
+		Uploads: []string{"public/build/app.js", "manifest.json", "public/build/app.js"},
+		OnFile:  func(fc store.FileChange) { files = append(files, fc.Path) },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sort.Strings(files)
-	want := []string{"manifest.json", "public/build/app.css", "public/build/app.js"}
+	want := []string{"manifest.json", "public/build/app.js"}
 	if strings.Join(files, ",") != strings.Join(want, ",") {
-		t.Errorf("files = %v, want %v (deduped, excludes applied)", files, want)
+		t.Errorf("files = %v, want %v", files, want)
 	}
 	if read(t, filepath.Join(e.remoteHome, "www"), "public/build/app.js") != "js" {
-		t.Error("build output not uploaded")
+		t.Error("file not uploaded")
 	}
 }
 
@@ -232,7 +226,7 @@ func TestRun_RejectsEscapingPaths(t *testing.T) {
 	for _, j := range []Job{
 		{LocalRoot: e.local, RemoteRoot: "r", Uploads: []string{"../evil"}},
 		{LocalRoot: e.local, RemoteRoot: "r", Deletes: []string{"a/../../evil"}},
-		{LocalRoot: e.local, RemoteRoot: "r", BuildOutputs: []string{"/etc"}},
+		{LocalRoot: e.local, RemoteRoot: "r", Uploads: []string{"/etc/passwd"}},
 	} {
 		if _, err := Run(context.Background(), e.sc, j); err == nil {
 			t.Errorf("job %+v: want error", j)

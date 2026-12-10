@@ -48,10 +48,13 @@ type Deployment struct {
 	FailedStep    string
 	Error         string
 	Cancelled     bool // cancel was requested; a cancelled deploy ends as failed
-	QueuedAt      time.Time
-	StartedAt     time.Time
-	FinishedAt    time.Time
-	Steps         []Step
+	// FullBuildUpload ignores the server's build manifest: every build
+	// output is uploaded, and a fresh manifest written on success.
+	FullBuildUpload bool
+	QueuedAt        time.Time
+	StartedAt       time.Time
+	FinishedAt      time.Time
+	Steps           []Step
 }
 
 // Finished reports whether the deployment has reached a final status.
@@ -77,22 +80,22 @@ type FileChange struct {
 
 const deploymentCols = `d.id, d.project_id, d.server_id, p.name, s.name, d.status, d.trigger, d.triggered_by,
 	d.token, d.revision, d.start_revision, d.end_revision, d.failed_step, d.error, d.cancel_requested,
-	d.queued_at, d.started_at, d.finished_at`
+	d.queued_at, d.started_at, d.finished_at, d.full_build_upload`
 
 const deploymentFrom = ` FROM deployments d JOIN projects p ON p.id = d.project_id JOIN servers s ON s.id = d.server_id`
 
 func scanDeployment(sc interface{ Scan(...any) error }) (*Deployment, error) {
 	var (
 		d                         Deployment
-		cancel                    int
+		cancel, fullBuild         int
 		queued, started, finished sql.NullString
 	)
 	if err := sc.Scan(&d.ID, &d.ProjectID, &d.ServerID, &d.ProjectName, &d.ServerName, &d.Status, &d.Trigger,
 		&d.TriggeredBy, &d.Token, &d.Revision, &d.StartRevision, &d.EndRevision, &d.FailedStep, &d.Error, &cancel,
-		&queued, &started, &finished); err != nil {
+		&queued, &started, &finished, &fullBuild); err != nil {
 		return nil, mapErr(err)
 	}
-	d.Cancelled = cancel != 0
+	d.Cancelled, d.FullBuildUpload = cancel != 0, fullBuild != 0
 	d.QueuedAt, d.StartedAt, d.FinishedAt = parseTime(queued), parseTime(started), parseTime(finished)
 	return &d, nil
 }
@@ -103,8 +106,9 @@ func (s *Store) CreateDeployment(ctx context.Context, d *Deployment, steps []str
 	t := now()
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `INSERT INTO deployments (project_id, server_id, status, trigger, triggered_by,
-			token, revision, start_revision, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			d.ProjectID, d.ServerID, StatusQueued, d.Trigger, d.TriggeredBy, d.Token, d.Revision, d.StartRevision, fmtTime(t))
+			token, revision, start_revision, queued_at, full_build_upload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.ProjectID, d.ServerID, StatusQueued, d.Trigger, d.TriggeredBy, d.Token, d.Revision, d.StartRevision,
+			fmtTime(t), boolInt(d.FullBuildUpload))
 		if err != nil {
 			return mapErr(err)
 		}

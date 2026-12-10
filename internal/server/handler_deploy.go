@@ -22,8 +22,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Revision    string  `json:"revision"`
-		TriggeredBy *string `json:"triggered_by"`
+		Revision        string  `json:"revision"`
+		TriggeredBy     *string `json:"triggered_by"`
+		FullBuildUpload bool    `json:"full_build_upload"`
 	}
 	if !decodeOptional(w, r, &in) {
 		return
@@ -45,7 +46,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.mgr.Enqueue(r.Context(), deploy.Request{Server: v, Revision: in.Revision,
-		Trigger: deploy.TriggerManual, TriggeredBy: by, Token: tokenName(r)})
+		Trigger: deploy.TriggerManual, TriggeredBy: by, Token: tokenName(r),
+		FullBuildUpload: in.FullBuildUpload})
 	if errors.Is(err, deploy.ErrClosed) {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -62,7 +64,17 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	plan, err := s.mgr.Preview(r.Context(), p, v, r.URL.Query().Get("revision"))
+	q := r.URL.Query()
+	fullBuild := false
+	if v := q.Get("full_build_upload"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			fieldErrors{"full_build_upload": "must be true or false"}.write(w)
+			return
+		}
+		fullBuild = b
+	}
+	plan, err := s.mgr.Preview(r.Context(), p, v, q.Get("revision"), fullBuild)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -70,6 +82,9 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"start_revision": plan.StartRevision, "end_revision": plan.EndRevision, "full_upload": plan.FullUpload,
 		"uploads": plan.Uploads, "deletes": plan.Deletes, "build_outputs": plan.BuildOutputs,
+		"build_pending": plan.BuildPending, "build_uploads": plan.BuildUploads, "build_deletes": plan.BuildDeletes,
+		"build_full_upload": plan.BuildFullUpload, "build_full_upload_reason": plan.BuildFullReason,
+		"build_manifest_files": plan.BuildManifest,
 	})
 }
 

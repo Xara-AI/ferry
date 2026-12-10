@@ -126,8 +126,10 @@ app lives flat in `public_html`):
    - `A`/`M` -> upload, `D` -> delete, `R` -> delete old path + upload new.
 2. **No current revision** (brand-new server): upload the whole tree at the
    end revision (`git ls-tree`), delete nothing.
-3. **Build output paths** (only when the project declares any): uploaded in
-   full on every deploy, since they are not in git. Never deleted.
+3. **Build output paths** (only when the project declares any): not in
+   git, so compared with a per-server manifest instead (v0.3): changed
+   files upload, unchanged skip, files no longer built are deleted. No
+   usable manifest means upload all, delete nothing.
 4. Each upload goes to a temp name in the same directory, then is renamed
    over the target, so PHP never reads a half-written file. Missing
    directories are created.
@@ -420,6 +422,39 @@ Decisions made while building it, where the spec left room:
   setuid, limits need `Delegate=yes`).
 - **Notifier interface.** `deploy.Notifier.Notify` returns the number of
   deliveries queued; the `notify` step message is `queued N deliveries`.
+
+## v0.3 (spec: `docs/spec-v0.3.md`)
+
+Decisions made while building it, where the spec left room:
+
+- **Manifest.** Table `build_manifests` (migration 0007), one row per
+  server: gzip'd JSON list of `{path, kind, size, sha256}` plus the
+  output paths it was written for. Kind is file / executable / symlink,
+  so a mode change uploads too (symlinks hash their target). Entries
+  match only if kind, size and hash all match; an empty hash never does.
+- **Stale manifests (stricter than the spec).** The spec says a partial
+  transfer leaves the old manifest in place. That is wrong when a deploy
+  changes the server and then fails (e.g. an after-command): reverting to
+  the old contents would then be skipped. So before a transfer touches
+  the server, every build path it will upload or delete is marked unknown
+  (empty hash) in the stored manifest, new ones added as unknown; with no
+  usable manifest the row is deleted. Only success writes a full one.
+- **Never deleted** from the manifest: excluded paths, paths tracked by
+  git in the deployed tree, paths that fail the relative-path check. A
+  git delete of a path the build produced is dropped (the built file is
+  what the server should have).
+- **Manifest reset.** `full_build_upload` (deploy option, stored on the
+  deployment, migration 0007), no current revision, changed output paths
+  (compared cleaned and sorted). PATCHing `current_revision` (even to the
+  same value) or changing host, port, user, remote_path or subdirectory
+  deletes it.
+- **Preview** never runs a build: with declared outputs `build_pending`
+  is true, `build_uploads`/`build_deletes` are empty, and
+  `build_full_upload`, `build_full_upload_reason` and
+  `build_manifest_files` describe the manifest state.
+  `?full_build_upload=true` previews that option.
+- The build output scan moved out of `internal/transfer` into
+  `internal/deploy/buildplan.go`; the transfer package takes final lists.
 
 ## Open Questions
 

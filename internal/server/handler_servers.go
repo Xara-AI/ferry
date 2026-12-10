@@ -209,6 +209,7 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fe := fieldErrors{}
+	before := *v
 	in.apply(v, fe)
 	if fe.write(w) {
 		return
@@ -220,6 +221,16 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		}
 		internalError(w, err)
 		return
+	}
+	// Setting current_revision re-baselines the server, and a new target
+	// or root makes the build manifest describe some other place: either
+	// way the next deploy uploads every build output.
+	if in.CurrentRevision != nil || v.Host != before.Host || v.Port != before.Port || v.User != before.User ||
+		v.RemotePath != before.RemotePath || v.Subdirectory != before.Subdirectory {
+		if err := s.st.DeleteBuildManifest(r.Context(), v.ID); err != nil {
+			internalError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, s.toServer(p.Name, v))
 }

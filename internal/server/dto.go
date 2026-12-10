@@ -206,6 +206,7 @@ type deploymentDTO struct {
 	Server        string     `json:"server"`
 	Status        string     `json:"status"`
 	Cancelled     bool       `json:"cancelled"`
+	FullBuild     bool       `json:"full_build_upload"`
 	Trigger       string     `json:"trigger"`
 	TriggeredBy   string     `json:"triggered_by"`
 	Token         string     `json:"token"` // API token that asked for it, "" for webhooks
@@ -224,7 +225,7 @@ type deploymentDTO struct {
 func toDeployment(d *store.Deployment, withSteps bool) deploymentDTO {
 	out := deploymentDTO{
 		ID: d.ID, Project: d.ProjectName, Server: d.ServerName, Status: d.Status, Cancelled: d.Cancelled,
-		Trigger: d.Trigger, TriggeredBy: d.TriggeredBy, Token: d.Token, Revision: d.Revision, StartRevision: d.StartRevision,
+		FullBuild: d.FullBuildUpload, Trigger: d.Trigger, TriggeredBy: d.TriggeredBy, Token: d.Token, Revision: d.Revision, StartRevision: d.StartRevision,
 		EndRevision: d.EndRevision, FailedStep: d.FailedStep, Error: d.Error, QueuedAt: d.QueuedAt,
 		StartedAt: timePtr(d.StartedAt), FinishedAt: timePtr(d.FinishedAt), DurationMS: durMS(d.StartedAt, d.FinishedAt),
 	}

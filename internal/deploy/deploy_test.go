@@ -448,13 +448,132 @@ func TestBuild_OutputsRedactionAndEnv(t *testing.T) {
 		t.Errorf("redaction marker missing from log:\n%s", log)
 	}
 
-	// Build outputs go up in full on every deploy, even with no git change.
+	// Unchanged build outputs are not uploaded again.
 	d2 := h.deploy("main")
 	expectSucceeded(t, h, d2)
-	up, _ := h.files(d2.ID)
-	if !reflect.DeepEqual(up, []string{"public/build/app.js"}) {
-		t.Errorf("d2 uploads = %v", up)
+	if up, _ := h.files(d2.ID); len(up) != 0 {
+		t.Errorf("d2 uploads = %v, want none", up)
 	}
+}
+
+// TestBuild_IncrementalOutputs covers the build manifest: only changed
+// outputs upload, vanished ones are deleted, untracked server files and
+// excluded paths survive, and a deploy that fails after its transfer
+// never leaves a manifest that skips a file the server does not have.
+func TestBuild_IncrementalOutputs(t *testing.T) {
+	h := newHarness(t, true)
+	h.project.BuildCommands = []store.Command{
+		{Name: "vendor", Run: `rm -rf app/vendor && mkdir -p app/vendor && cp -R app/deps/. app/vendor/`},
+	}
+	h.project.BuildOutputPaths = []string{"vendor"}
+	if err := h.st.UpdateProject(context.Background(), h.project); err != nil {
+		t.Fatal(err)
+	}
+	h.updateServer(func(s *store.Server) { s.ExcludePatterns = []string{"tests/", "*.keep"} })
+	h.writeRemote("public_html/vendor/local.keep", "excluded, never touched")
+
+	h.src.Write("app/index.php", "v1")
+	h.src.Write("app/deps/a.php", "a1")
+	h.src.Write("app/deps/b.php", "b1")
+	h.src.Write("app/deps/lib/c.php", "c1")
+	h.src.Commit("one")
+	d1 := h.deploy("main")
+	expectSucceeded(t, h, d1)
+	h.mustRemote("vendor/a.php", "a1")
+	h.mustRemote("vendor/lib/c.php", "c1")
+	if log := h.log(d1.ID); !strings.Contains(log, "3 file(s) to upload in full (no current revision)") {
+		t.Errorf("d1 log lacks the full upload line:\n%s", log)
+	}
+	m, err := h.st.GetBuildManifest(context.Background(), h.server.ID)
+	if err != nil || len(m.Files) != 3 || m.DeploymentID != d1.ID {
+		t.Fatalf("manifest after d1 = %+v, %v", m, err)
+	}
+
+	// Change b, drop a, add d: only those move.
+	h.src.Write("app/deps/b.php", "b2")
+	h.src.Remove("app/deps/a.php")
+	h.src.Write("app/deps/d.php", "d1")
+	h.src.Commit("two")
+	d2 := h.deploy("main")
+	expectSucceeded(t, h, d2)
+	up, del := h.files(d2.ID)
+	wantUp := []string{"deps/b.php", "deps/d.php", "vendor/b.php", "vendor/d.php"}
+	if !reflect.DeepEqual(up, wantUp) || !reflect.DeepEqual(del, []string{"deps/a.php", "vendor/a.php"}) {
+		t.Errorf("d2 files: up %v del %v", up, del)
+	}
+	h.mustNotRemote("vendor/a.php")
+	h.mustRemote("vendor/b.php", "b2")
+	h.mustRemote("vendor/lib/c.php", "c1")
+	h.mustRemote("vendor/autoload.php", "<?php // composer") // untracked: never in a manifest
+	h.mustRemote("vendor/local.keep", "excluded, never touched")
+	if log := h.log(d2.ID); !strings.Contains(log, "2 file(s) to upload, 1 unchanged (skipped), 1 to delete") {
+		t.Errorf("d2 log lacks the build counts:\n%s", log)
+	}
+
+	// Nothing changed: nothing moves.
+	d3 := h.deploy("main")
+	expectSucceeded(t, h, d3)
+	if up, del := h.files(d3.ID); len(up)+len(del) != 0 {
+		t.Errorf("d3 files: up %v del %v", up, del)
+	}
+
+	// full_build_upload ignores the manifest.
+	d, err := h.mgr.Enqueue(context.Background(), Request{Server: h.reloadServer(), Trigger: TriggerManual,
+		TriggeredBy: "test", FullBuildUpload: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d4 := h.wait(d.ID)
+	expectSucceeded(t, h, d4)
+	if !d4.FullBuildUpload {
+		t.Error("full_build_upload not stored on the deployment")
+	}
+	if up, _ := h.files(d4.ID); !reflect.DeepEqual(up, []string{"vendor/b.php", "vendor/d.php", "vendor/lib/c.php"}) {
+		t.Errorf("d4 uploads = %v", up)
+	}
+
+	// A deploy whose after-command fails has still changed the server.
+	h.updateServer(func(s *store.Server) { s.AfterCommands = []store.Command{{Name: "boom", Run: "exit 3"}} })
+	h.src.Write("app/deps/b.php", "b3")
+	h.src.Remove("app/deps/d.php")
+	h.src.Commit("three")
+	d5 := h.deploy("main")
+	if d5.Status != store.StatusFailed || d5.FailedStep != StepAfter {
+		t.Fatalf("d5: %s at %s", d5.Status, d5.FailedStep)
+	}
+	h.mustRemote("vendor/b.php", "b3")
+	h.mustNotRemote("vendor/d.php")
+
+	// Going back to b2 and d1 must upload both again, though the last
+	// successful manifest had exactly those contents.
+	h.updateServer(func(s *store.Server) { s.AfterCommands = nil })
+	h.src.Write("app/deps/b.php", "b2")
+	h.src.Write("app/deps/d.php", "d1")
+	h.src.Commit("four")
+	d6 := h.deploy("main")
+	expectSucceeded(t, h, d6)
+	h.mustRemote("vendor/b.php", "b2")
+	h.mustRemote("vendor/d.php", "d1")
+
+	// Clearing the current revision means a full upload again.
+	h.updateServer(func(s *store.Server) { s.CurrentRevision = "" })
+	d7 := h.deploy("main")
+	expectSucceeded(t, h, d7)
+	if up, _ := h.files(d7.ID); !reflect.DeepEqual(up[len(up)-3:], []string{"vendor/b.php", "vendor/d.php", "vendor/lib/c.php"}) {
+		t.Errorf("d7 uploads = %v", up)
+	}
+
+	// Changing the output paths makes the manifest not apply.
+	h.project.BuildOutputPaths = []string{"vendor/lib"}
+	if err := h.st.UpdateProject(context.Background(), h.project); err != nil {
+		t.Fatal(err)
+	}
+	d8 := h.deploy("main")
+	expectSucceeded(t, h, d8)
+	if !strings.Contains(h.log(d8.ID), "(build output paths changed)") {
+		t.Errorf("d8 log lacks the reason:\n%s", h.log(d8.ID))
+	}
+	h.mustRemote("vendor/b.php", "b2") // no longer an output: left alone
 }
 
 func TestBuild_FailureAndTimeout(t *testing.T) {
@@ -596,7 +715,7 @@ func TestPreviewAndBadRevision(t *testing.T) {
 	h.src.Write("app/tests/x.php", "x")
 	c1 := h.src.Commit("one")
 
-	plan, err := h.mgr.Preview(context.Background(), h.project, h.reloadServer(), "")
+	plan, err := h.mgr.Preview(context.Background(), h.project, h.reloadServer(), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +727,7 @@ func TestPreviewAndBadRevision(t *testing.T) {
 	h.src.Remove("app/a.php")
 	h.src.Write("app/b.php", "b")
 	h.src.Commit("two")
-	plan, err = h.mgr.Preview(context.Background(), h.project, h.reloadServer(), "main")
+	plan, err = h.mgr.Preview(context.Background(), h.project, h.reloadServer(), "main", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,6 +737,18 @@ func TestPreviewAndBadRevision(t *testing.T) {
 	if _, ok := h.remote("b.php"); ok {
 		t.Error("preview must not deploy")
 	}
+	if plan.BuildPending || len(plan.BuildUploads) != 0 || plan.BuildFullUpload {
+		t.Errorf("no build outputs declared: plan = %+v", plan)
+	}
+	h.project.BuildOutputPaths = []string{"vendor"}
+	plan, err = h.mgr.Preview(context.Background(), h.project, h.reloadServer(), "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.BuildPending || !plan.BuildFullUpload || plan.BuildFullReason == "" || plan.BuildUploads == nil {
+		t.Errorf("build outputs declared: plan = %+v", plan)
+	}
+	h.project.BuildOutputPaths = nil
 
 	d := h.deploy("no-such-branch")
 	if d.Status != store.StatusFailed || d.FailedStep != StepFetch {

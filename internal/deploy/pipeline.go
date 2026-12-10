@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,8 @@ type pipeline struct {
 	mirror    *gitrepo.Mirror
 	endSHA    string
 	workspace string // worktree root
+
+	built map[string]store.ManifestFile // build outputs as scanned by transfer; nil if none declared
 }
 
 func (p *pipeline) cancelled() bool { return p.job.cancel.Load() }
@@ -377,8 +380,22 @@ func (p *pipeline) transfer(ctx context.Context) (string, error) {
 	if info, err := os.Stat(localRoot); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("subdirectory %q does not exist at %s", p.server.Subdirectory, short(p.endSHA))
 	}
-	p.logf("%d file(s) to upload, %d to delete, build outputs: %s\n", len(plan.Uploads), len(plan.Deletes),
-		listOrNone(p.project.BuildOutputPaths))
+	bp, manifest, err := p.planBuildOutputs(ctx, localRoot, ex)
+	if err != nil {
+		return "", err
+	}
+	uploads, deletes := mergePlans(plan, bp, p.built)
+	p.logf("git: %d file(s) to upload, %d to delete\n", len(plan.Uploads), len(plan.Deletes))
+	switch {
+	case len(p.project.BuildOutputPaths) == 0:
+		p.logf("build outputs: none declared\n")
+	case bp.Full:
+		p.logf("build outputs (%s): %d file(s) to upload in full (%s), nothing deleted\n",
+			strings.Join(p.project.BuildOutputPaths, ", "), len(bp.Uploads), bp.FullReason)
+	default:
+		p.logf("build outputs (%s): %d file(s) to upload, %d unchanged (skipped), %d to delete\n",
+			strings.Join(p.project.BuildOutputPaths, ", "), len(bp.Uploads), bp.Unchanged, len(bp.Deletes))
+	}
 
 	c, err := hostkey.Connect(ctx, p.m.st, p.server)
 	if err != nil {
@@ -390,14 +407,25 @@ func (p *pipeline) transfer(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	// From here the server changes. The manifest must never claim a file
+	// this transfer may leave half done: forget it, or mark what is about
+	// to change as unknown.
+	if manifest == nil {
+		err = p.m.st.DeleteBuildManifest(ctx, p.server.ID)
+	} else {
+		err = p.m.st.PutBuildManifest(ctx, p.server.ID, pendingManifest(manifest, touchedPaths(manifest, p.built, uploads, deletes)))
+	}
+	if err != nil {
+		return "", fmt.Errorf("update build manifest: %w", err)
+	}
+
 	var (
 		mu    sync.Mutex
 		files []store.FileChange
 	)
 	res, terr := transfer.Run(ctx, sc, transfer.Job{
 		LocalRoot: localRoot, RemoteRoot: p.server.RemotePath,
-		Uploads: plan.Uploads, Deletes: plan.Deletes,
-		BuildOutputs: p.project.BuildOutputPaths, Exclude: ex,
+		Uploads: uploads, Deletes: deletes,
 		Workers: p.m.opts.TransferWorkers, Log: p.log, Cancelled: p.cancelled,
 		OnFile: func(fc store.FileChange) {
 			mu.Lock()
@@ -410,10 +438,110 @@ func (p *pipeline) transfer(ctx context.Context) (string, error) {
 		terr = err
 	}
 	msg := fmt.Sprintf("%d uploaded, %d deleted", res.Uploaded, res.Deleted)
+	if len(p.project.BuildOutputPaths) > 0 {
+		msg += fmt.Sprintf(" (build outputs: %d to upload, %d unchanged, %d to delete)",
+			len(bp.Uploads), bp.Unchanged, len(bp.Deletes))
+	}
 	if terr != nil {
 		p.logf("transfer stopped: %s\n", msg)
 	}
 	return msg, terr
+}
+
+// planBuildOutputs scans what the build produced and compares it with the
+// server's manifest. It returns the manifest it used (nil: full upload).
+func (p *pipeline) planBuildOutputs(ctx context.Context, localRoot string, ex *gitrepo.Excluder) (buildPlan, *store.BuildManifest, error) {
+	outputs := p.project.BuildOutputPaths
+	if len(outputs) == 0 {
+		return buildPlan{}, nil, nil
+	}
+	built, err := scanBuildOutputs(localRoot, outputs, ex)
+	if err != nil {
+		return buildPlan{}, nil, err
+	}
+	p.built = built
+	manifest, reason, err := usableManifest(ctx, p.m.st, p.project, p.server.ID, p.d.StartRevision, p.d.FullBuildUpload)
+	if err != nil {
+		return buildPlan{}, nil, err
+	}
+	tracked := func(string) bool { return false }
+	if manifest != nil {
+		files, err := p.mirror.ListTree(ctx, p.endSHA, p.server.Subdirectory)
+		if err != nil {
+			return buildPlan{}, nil, err
+		}
+		set := make(map[string]bool, len(files))
+		for _, f := range files {
+			set[f] = true
+		}
+		tracked = func(path string) bool { return set[path] }
+	}
+	return planBuild(built, manifest, reason, ex, tracked), manifest, nil
+}
+
+// usableManifest returns the server's build manifest if this deployment
+// may trust it, else nil and the reason for a full upload of the outputs.
+func usableManifest(ctx context.Context, st *store.Store, project *store.Project, serverID int64, start string,
+	full bool) (*store.BuildManifest, string, error) {
+	if full {
+		return nil, "full_build_upload requested", nil
+	}
+	if start == "" {
+		return nil, "no current revision", nil
+	}
+	m, err := st.GetBuildManifest(ctx, serverID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, "no build manifest for this server yet", nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("read build manifest: %w", err)
+	}
+	if !sameOutputs(m.OutputPaths, project.BuildOutputPaths) {
+		return nil, "build output paths changed", nil
+	}
+	return m, "", nil
+}
+
+// mergePlans combines git's plan with the build outputs': uploads are the
+// union; a path the build produced is never deleted because git dropped
+// it (the built file is what the server should have).
+func mergePlans(plan gitrepo.Plan, bp buildPlan, built map[string]store.ManifestFile) (uploads, deletes []string) {
+	seen := map[string]bool{}
+	for _, l := range [][]string{plan.Uploads, bp.Uploads} {
+		for _, f := range l {
+			if !seen[f] {
+				seen[f] = true
+				uploads = append(uploads, f)
+			}
+		}
+	}
+	sort.Strings(uploads)
+	for _, f := range plan.Deletes {
+		if _, ok := built[f]; !ok {
+			deletes = append(deletes, f)
+		}
+	}
+	deletes = append(deletes, bp.Deletes...)
+	return uploads, deletes
+}
+
+// touchedPaths lists the paths a transfer changes that the manifest must
+// stop vouching for: every upload or delete that is a build output (built
+// now, or listed in the manifest). Plain git files stay out of it.
+func touchedPaths(m *store.BuildManifest, built map[string]store.ManifestFile, uploads, deletes []string) []string {
+	listed := make(map[string]bool, len(m.Files))
+	for _, f := range m.Files {
+		listed[f.Path] = true
+	}
+	var out []string
+	for _, l := range [][]string{uploads, deletes} {
+		for _, f := range l {
+			if _, ok := built[f]; ok || listed[f] {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
 
 // finish records the outcome: on success the server's current revision
@@ -436,6 +564,9 @@ func (p *pipeline) finish(ctx context.Context, failure error, failedStep string)
 		if err := st.SetCurrentRevision(ctx, d.ServerID, p.endSHA); err != nil {
 			failure, failedStep = fmt.Errorf("record current revision: %w", err), StepFinish
 		}
+	}
+	if failure == nil {
+		p.writeManifest(context.WithoutCancel(ctx))
 	}
 	d.FinishedAt = time.Now()
 	if failure == nil {
@@ -462,6 +593,25 @@ func (p *pipeline) finish(ctx context.Context, failure error, failedStep string)
 	p.finishStep(context.WithoutCancel(ctx), StepFinish, nil, d.Status)
 	p.m.opts.Logger.Info("deploy: finished", "deployment", d.ID, "status", d.Status, "failed_step", d.FailedStep,
 		"duration_ms", d.FinishedAt.Sub(d.StartedAt).Milliseconds())
+}
+
+// writeManifest records the build outputs this successful deployment
+// shipped, so the next one uploads only what changed. Without declared
+// outputs the server has no manifest. A failure here is logged, not
+// fatal: the manifest left behind is the pending one, which is safe.
+func (p *pipeline) writeManifest(ctx context.Context) {
+	var err error
+	if p.built == nil {
+		err = p.m.st.DeleteBuildManifest(ctx, p.server.ID)
+	} else {
+		err = p.m.st.PutBuildManifest(ctx, p.server.ID, manifestOf(p.d.ID, p.project.BuildOutputPaths, p.built))
+		if err == nil {
+			p.logf("build manifest: %d file(s) recorded\n", len(p.built))
+		}
+	}
+	if err != nil {
+		p.logf("build manifest: %v (the next deploy uploads more than it needs to)\n", err)
+	}
 }
 
 func (p *pipeline) snapshot() *store.Deployment {
@@ -531,7 +681,18 @@ type Plan struct {
 	FullUpload    bool
 	Uploads       []string
 	Deletes       []string
-	BuildOutputs  []string // uploaded in full on every deploy, in addition to Uploads
+	BuildOutputs  []string // the project's build output paths
+
+	// Build outputs are only known after a build, which a preview never
+	// runs: with declared outputs BuildPending is true and BuildUploads and
+	// BuildDeletes stay empty. BuildFullUpload says whether the next
+	// deploy will upload them in full (and why) or against the manifest.
+	BuildPending    bool
+	BuildUploads    []string
+	BuildDeletes    []string
+	BuildFullUpload bool
+	BuildFullReason string
+	BuildManifest   int // files in the server's manifest, 0 without one
 }
 
 // planFor computes uploads and deletes for start..end under the server's
@@ -563,7 +724,8 @@ func planFor(ctx context.Context, m *gitrepo.Mirror, srv *store.Server, start, e
 
 // Preview fetches the project's repository and reports what deploying
 // revision to srv would change, without deploying.
-func (m *Manager) Preview(ctx context.Context, project *store.Project, srv *store.Server, revision string) (*Plan, error) {
+func (m *Manager) Preview(ctx context.Context, project *store.Project, srv *store.Server, revision string,
+	fullBuild bool) (*Plan, error) {
 	if revision == "" {
 		revision = srv.Branch
 	}
@@ -588,7 +750,19 @@ func (m *Manager) Preview(ctx context.Context, project *store.Project, srv *stor
 		return nil, err
 	}
 	out := &Plan{StartRevision: start, EndRevision: end, FullUpload: start == "",
-		Uploads: plan.Uploads, Deletes: plan.Deletes, BuildOutputs: project.BuildOutputPaths}
+		Uploads: plan.Uploads, Deletes: plan.Deletes, BuildOutputs: project.BuildOutputPaths,
+		BuildUploads: []string{}, BuildDeletes: []string{}}
+	if len(project.BuildOutputPaths) > 0 {
+		out.BuildPending = true
+		manifest, reason, err := usableManifest(ctx, m.st, project, srv.ID, start, fullBuild)
+		if err != nil {
+			return nil, err
+		}
+		out.BuildFullUpload, out.BuildFullReason = manifest == nil, reason
+		if manifest != nil {
+			out.BuildManifest = len(manifest.Files)
+		}
+	}
 	if out.Uploads == nil {
 		out.Uploads = []string{}
 	}
@@ -618,11 +792,4 @@ func cleanSubdir(s string) string {
 		return ""
 	}
 	return s
-}
-
-func listOrNone(l []string) string {
-	if len(l) == 0 {
-		return "none"
-	}
-	return strings.Join(l, ", ")
 }

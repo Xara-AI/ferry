@@ -356,7 +356,10 @@ A project:
 - Command lists (`build_commands`, and a server's `before_commands` and
   `after_commands`) are ordered arrays of `{name, run, timeout}` and are
   always replaced as a whole. `timeout` is in seconds, 0 means 600.
-- `build_output_paths` are relative to the server's shipped subdirectory.
+- `build_output_paths` are relative to the server's shipped subdirectory
+  (files or directories the build produces, such as `vendor` or
+  `public/build`). They are shipped incrementally against a per-server
+  manifest: see "Build outputs" under "How a deploy works".
 - `build_image`: the image isolated builds of this project run in, e.g.
   `docker.io/library/node:22`; empty means `builds.default_image`. Ignored
   (with a note in the log) when `builds.isolation` is `none`.
@@ -431,7 +434,10 @@ A server:
   (silences perl locale warnings on cPanel hosts). Empty = do not set.
 - `current_revision`: the commit the server is believed to run. Set by
   every successful deploy; set it by hand when adopting a server, or clear
-  it to force a full upload next time.
+  it to force a full upload next time. Setting it through the API (even to
+  the value it has) also forgets the server's build manifest, and so does
+  changing `host`, `port`, `user`, `remote_path` or `subdirectory`: the
+  next deploy uploads every build output.
 - `transfer_strategy`: only `incremental` exists today.
 - `host_key.state` is `unknown` (never tested), `pending` (seen, not
   confirmed), `confirmed`, or `changed` (the server now presents a
@@ -559,8 +565,8 @@ A receiver that acts on deliveries (billing, CI, audit) should also skip an
 ### Operation (operate)
 
 ```
-POST   /v1/projects/{p}/servers/{s}/deploy            {"revision": "main", "triggered_by": "Ada"} -> 202 {"id": 12, "status": "queued"}
-GET    /v1/projects/{p}/servers/{s}/preview?revision= -> files that would change, nothing deployed
+POST   /v1/projects/{p}/servers/{s}/deploy            {"revision": "main", "triggered_by": "Ada", "full_build_upload": false} -> 202 {"id": 12, "status": "queued"}
+GET    /v1/projects/{p}/servers/{s}/preview?revision=&full_build_upload= -> files that would change, nothing deployed
 POST   /v1/deployments/{id}/cancel                    -> 202, or 409 if already finished
 ```
 
@@ -572,8 +578,33 @@ POST   /v1/deployments/{id}/cancel                    -> 202, or 409 if already 
   the log's "queued" line and in notification payloads; the token's name
   is kept separately as `token`, so the audit trail has both. Without it,
   `triggered_by` is the token's name.
+- `full_build_upload` (optional, default false) ignores the server's build
+  manifest for this deployment: every build output is uploaded, and a
+  fresh manifest is written if it succeeds. The deployment shows it as
+  `full_build_upload`.
 - A paused project answers 409 (see "Pausing a project").
-- Preview: `{"start_revision", "end_revision", "full_upload", "uploads": [...], "deletes": [...], "build_outputs": [...]}`.
+- Preview:
+
+  ```json
+  {
+    "start_revision": "4f2c...", "end_revision": "9a1b...", "full_upload": false,
+    "uploads": ["src/A.php"], "deletes": ["src/Old.php"],
+    "build_outputs": ["vendor"],
+    "build_pending": true, "build_uploads": [], "build_deletes": [],
+    "build_full_upload": false, "build_full_upload_reason": "", "build_manifest_files": 4210
+  }
+  ```
+
+  `uploads` and `deletes` are git's part. A preview never runs a build, so
+  build outputs cannot be listed: when the project declares
+  `build_output_paths`, `build_pending` is true and `build_uploads` and
+  `build_deletes` are empty (they are there for clients that expect the
+  shape). `build_full_upload` says whether the deploy would upload every
+  build output, and `build_full_upload_reason` why (`no current revision`,
+  `no build manifest for this server yet`, `build output paths changed`,
+  `full_build_upload requested`); otherwise only changed outputs go up,
+  compared with the `build_manifest_files` files of the manifest.
+  `full_build_upload=true` previews that option.
 - Cancel is honored between steps, between commands and between files,
   never in the middle of a command. A cancelled deployment ends as
   `failed` with `"cancelled": true`.
@@ -677,7 +708,7 @@ Every deployment runs the same ten steps and records each one:
      path and uploads the new one.
    - No current revision: the whole tree at the end revision is uploaded,
      nothing is deleted.
-   - Build output paths are uploaded in full, every time, never deleted.
+   - Build outputs: see below.
    - Each file goes to a temp name in its own directory and is renamed over
      the target (atomic `posix-rename`). Missing directories are created.
      Executable bits and symlinks are kept.
@@ -692,8 +723,42 @@ Every stored secret (webhook secrets, notification URLs and their tokens,
 notification signing secrets, passwords in repo URLs) is masked as `****` in deployment logs, including
 when a command prints it.
 
-ferry only deletes what git deleted. Anything on the server that git never
-tracked is invisible to it, and survives every deploy.
+ferry only deletes what git deleted, and build outputs a previous deploy
+shipped that the build no longer produces. Anything on the server that
+neither git nor a build put there is invisible to it, and survives every
+deploy.
+
+### Build outputs
+
+Build output paths are not in git, so the git diff cannot say what changed
+in them. Instead, every successful deploy stores a **manifest** for the
+server: each file under the build output paths (excludes applied) with its
+size, kind (file, executable, symlink) and SHA-256. The next deploy hashes
+what its build produced and compares:
+
+- new or changed files are uploaded, unchanged ones are skipped;
+- files in the manifest that the build no longer produces are deleted,
+  unless they are excluded or tracked by git in the deployed commit.
+
+The transfer log shows the counts separately (`git: 3 file(s) to upload,
+1 to delete`, `build outputs (vendor): 12 file(s) to upload, 4180 unchanged
+(skipped), 2 to delete`), and the deployment's file list has build uploads
+and deletes like any other.
+
+Every build output is uploaded and nothing is deleted when there is no
+usable manifest: the first deploy with builds, a new server, no current
+revision, build output paths that changed since the manifest was written,
+`current_revision` (or the server's address or paths) set through the
+API, or a deploy with `full_build_upload`.
+
+The manifest never claims more than ferry knows. Before a transfer touches
+the server, every build path it is about to upload or delete is marked
+unknown in the stored manifest; only a successful deploy writes a full
+one. So a deploy that fails halfway, is cancelled, or fails in an
+after-command leaves a manifest that makes the next deploy send those
+files again, never one that skips a file the server does not have. Files
+changed on the server by hand are not detected: deploy with
+`full_build_upload` to put them back.
 
 **Rollback** is deploying an older commit: the diff simply runs backwards.
 

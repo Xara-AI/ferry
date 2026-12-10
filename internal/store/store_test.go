@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -503,5 +504,50 @@ func TestDeliveries(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].UID != "u3" || left[0].Payload != nil {
 		t.Errorf("after retention: %+v", left)
+	}
+}
+
+func TestBuildManifestRoundTripAndCascade(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	p := &Project{Name: "demo", RepoURL: "git@example.com:a/b.git", DeployKeyPrivate: fakeKey}
+	if err := st.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{ProjectID: p.ID, Name: "prod", Host: "h", Port: 22, User: "u", RemotePath: "www", Branch: "main", SSHKeyPrivate: fakeKey}
+	if err := st.CreateServer(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetBuildManifest(ctx, srv.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no manifest: err = %v", err)
+	}
+	files := make([]ManifestFile, 20000)
+	for i := range files {
+		files[i] = ManifestFile{Path: fmt.Sprintf("vendor/pkg%d/file.php", i), Kind: FileRegular, Size: int64(i),
+			Hash: fmt.Sprintf("%064x", i)}
+	}
+	m := &BuildManifest{DeploymentID: 3, OutputPaths: []string{"vendor"}, Files: files}
+	if err := st.PutBuildManifest(ctx, srv.ID, m); err != nil {
+		t.Fatal(err)
+	}
+	m.DeploymentID = 4
+	if err := st.PutBuildManifest(ctx, srv.ID, m); err != nil { // replaces
+		t.Fatal(err)
+	}
+	got, err := st.GetBuildManifest(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DeploymentID != 4 || len(got.Files) != 20000 || got.Files[19999] != files[19999] || got.OutputPaths[0] != "vendor" {
+		t.Errorf("manifest = %d files, deployment %d, outputs %v", len(got.Files), got.DeploymentID, got.OutputPaths)
+	}
+	if ok, n, err := st.HasBuildManifest(ctx, srv.ID); !ok || n != 20000 || err != nil {
+		t.Errorf("HasBuildManifest = %v %d %v", ok, n, err)
+	}
+	if err := st.DeleteServer(ctx, srv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := st.HasBuildManifest(ctx, srv.ID); ok {
+		t.Error("manifest must go with its server")
 	}
 }
