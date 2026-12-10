@@ -100,6 +100,20 @@ sits in front of ferry, it must let GitHub's POST requests through to
 `/v1/hooks/github/*`**: bot protection that challenges them breaks
 auto-deploy silently.
 
+**Upgrading.** `deploy/ferry-update.sh` upgrades a systemd install to a
+GitHub release: it checks the download against the release's checksums,
+stops ferry, backs `ferry.db` up to `/var/backups/ferry` (root only, newest
+5 kept), installs the binary and that release's unit, and waits for
+`/healthz`. If ferry does not come back healthy it restores the previous
+binary, unit and database. It refuses downgrades unless `--force`.
+
+```sh
+curl -fsSLo /usr/local/sbin/ferry-update \
+  https://raw.githubusercontent.com/Xara-AI/ferry/main/deploy/ferry-update.sh
+chmod 0755 /usr/local/sbin/ferry-update
+ferry-update            # latest release; or: ferry-update 0.2.0
+```
+
 ### Bare host / systemd
 
 [`deploy/ferry.service`](deploy/ferry.service) runs ferry as its own system
