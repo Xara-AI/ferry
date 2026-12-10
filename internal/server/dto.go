@@ -57,6 +57,8 @@ type projectDTO struct {
 	WebhookSecret    string       `json:"webhook_secret"` // masked, except once on create/rotate
 	BuildCommands    []commandDTO `json:"build_commands"`
 	BuildOutputPaths []string     `json:"build_output_paths"`
+	Paused           bool         `json:"paused"`
+	PausedReason     string       `json:"paused_reason"`
 	CreatedAt        time.Time    `json:"created_at"`
 	UpdatedAt        time.Time    `json:"updated_at"`
 }
@@ -68,6 +70,7 @@ func (s *Server) toProject(p *store.Project) projectDTO {
 		WebhookURL:    s.webhookURL(p.Name),
 		WebhookSecret: maskSecret(p.WebhookSecret),
 		BuildCommands: toCommands(p.BuildCommands), BuildOutputPaths: p.BuildOutputPaths,
+		Paused: p.Paused, PausedReason: p.PausedReason,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 }

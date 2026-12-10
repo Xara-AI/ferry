@@ -358,6 +358,16 @@ whole API: projects/servers setup, deploy key and SSH public key display,
 host key confirmation, notifications, deploy button with commit picker and
 file preview, history, step timeline, live log tail. Token and URL from env.
 
+## v0.2 (spec: `docs/spec-v0.2.md`)
+
+Decisions made while building it, where the spec left room:
+
+- **Pause.** A queued deployment that fails because its project was
+  paused sends no notification (like a cancel while queued:
+  `deployment.started` never went out). `{"paused": false}` without a
+  `paused_reason` in the same request clears the reason. The pause is read
+  when a deployment leaves the queue, after settings are reloaded.
+
 ## Open Questions
 
 - DeployHQ's excluded-files list for the Xara server. Today `tests/` ships

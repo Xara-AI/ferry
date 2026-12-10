@@ -99,6 +99,10 @@ type job struct {
 // ErrClosed is returned by Enqueue after Close.
 var ErrClosed = errors.New("ferry is shutting down")
 
+// ErrProjectPaused is the error a queued deployment fails with when its
+// project was paused before it left the queue.
+var ErrProjectPaused = errors.New("project paused")
+
 // ErrFinished is returned by Cancel for a deployment that already ended.
 var ErrFinished = errors.New("deployment already finished")
 

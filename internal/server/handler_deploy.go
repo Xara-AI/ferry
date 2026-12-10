@@ -14,7 +14,7 @@ import (
 const maxLogChunk = 64 << 10
 
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
-	_, v, ok := s.server(w, r)
+	p, v, ok := s.server(w, r)
 	if !ok {
 		return
 	}
@@ -22,6 +22,10 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		Revision string `json:"revision"`
 	}
 	if !decodeOptional(w, r, &in) {
+		return
+	}
+	if p.Paused {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "project is paused", "reason": p.PausedReason})
 		return
 	}
 	if st := remote.HostKeyState(v.HostKey, v.HostKeySeen); st != remote.HostKeyConfirmed {

@@ -68,6 +68,15 @@ func (s *Server) handleGitHubHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p.Paused {
+		// 200, not an error: the operator paused on purpose, and a non-2xx
+		// would only make GitHub show a failed delivery.
+		s.logger.Info("github push ignored: project paused", "project", p.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": true, "reason": p.PausedReason,
+			"deployments": []int64{}})
+		return
+	}
+
 	var push struct {
 		Ref     string `json:"ref"`
 		After   string `json:"after"`

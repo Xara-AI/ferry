@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Xara-AI/ferry/internal/deploy"
 	"github.com/Xara-AI/ferry/internal/keys"
@@ -66,7 +67,12 @@ type projectInput struct {
 	BuildCommands    *[]commandDTO `json:"build_commands"`
 	BuildOutputPaths *[]string     `json:"build_output_paths"`
 	WebhookSecret    *string       `json:"webhook_secret"`
+	Paused           *bool         `json:"paused"`
+	PausedReason     *string       `json:"paused_reason"`
 }
+
+// maxPausedReason is the longest paused_reason accepted, in characters.
+const maxPausedReason = 200
 
 // apply validates in and writes it onto p. Absent fields stay unchanged.
 func (in projectInput) apply(p *store.Project, fe fieldErrors) {
@@ -96,6 +102,18 @@ func (in projectInput) apply(p *store.Project, fe fieldErrors) {
 			fe.add("webhook_secret", "must be at least 16 characters")
 		}
 		p.WebhookSecret = *in.WebhookSecret
+	}
+	if in.Paused != nil {
+		p.Paused = *in.Paused
+		if !p.Paused && in.PausedReason == nil {
+			p.PausedReason = "" // unpausing forgets why, unless told otherwise
+		}
+	}
+	if in.PausedReason != nil {
+		if utf8.RuneCountInString(*in.PausedReason) > maxPausedReason {
+			fe.add("paused_reason", "must be at most 200 characters")
+		}
+		p.PausedReason = strings.TrimSpace(*in.PausedReason)
 	}
 }
 

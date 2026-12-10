@@ -190,7 +190,7 @@ are `null`.
 
 ```
 GET    /v1/projects
-POST   /v1/projects                                   {"name","repo_url","build_commands","build_output_paths","webhook_secret"}
+POST   /v1/projects                                   {"name","repo_url","build_commands","build_output_paths","webhook_secret","paused","paused_reason"}
 GET    /v1/projects/{p}
 PATCH  /v1/projects/{p}                               any subset of the POST fields
 DELETE /v1/projects/{p}                               also deletes servers, history, logs, the mirror
@@ -212,6 +212,7 @@ A project:
   "webhook_secret": "****",
   "build_commands": [{"name": "deps", "run": "composer install --no-dev", "timeout": 300}],
   "build_output_paths": ["public/build"],
+  "paused": false, "paused_reason": "",
   "created_at": "...", "updated_at": "..."
 }
 ```
@@ -227,6 +228,27 @@ A project:
 - `build_output_paths` are relative to the server's shipped subdirectory.
 - Renaming or deleting a project is refused while one of its deployments
   is queued or running.
+- `paused` / `paused_reason` (up to 200 characters): see below.
+
+#### Pausing a project
+
+`PATCH /v1/projects/{p}` with `{"paused": true, "paused_reason": "code freeze"}`
+stops the project from deploying without touching its setup: for a code
+freeze, maintenance, or a front end suspending a customer.
+
+- A manual deploy answers 409 `{"error": "project is paused", "reason": "code freeze"}`
+  and creates nothing.
+- The GitHub hook answers 200 `{"ok": true, "paused": true, "reason": "...", "deployments": []}`
+  (a 200, so GitHub does not report a failure you chose on purpose) and
+  creates nothing.
+- Deployments still queued when the project is paused fail as they would
+  leave the queue: `failed_step: "queue"`, `error: "project paused"`, no
+  notification. One that already left the queue runs to the end, since
+  stopping in the middle of a transfer is worse than finishing.
+- Preview, tests, branches, commits and every read keep working.
+- `{"paused": false}` unpauses and clears the reason (unless the same
+  request sets one). Nothing missed while paused is replayed: deploy or
+  push again.
 
 ### Servers (admin for writes)
 

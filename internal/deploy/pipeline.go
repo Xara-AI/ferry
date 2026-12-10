@@ -71,12 +71,16 @@ func (p *pipeline) execute(ctx context.Context) {
 	p.log = redact.NewWriter(p.logFile, p.secrets)
 	defer func() { _ = p.log.Flush() }()
 
+	// Settings may have changed while queued: load them fresh.
+	failure := p.load(ctx)
+	if failure == nil && p.project.Paused {
+		p.failPaused(ctx)
+		return
+	}
+
 	now := time.Now()
 	d.Status, d.StartedAt = store.StatusRunning, now
 	p.finishStep(ctx, StepQueue, nil, fmt.Sprintf("waited %s", now.Sub(d.QueuedAt).Round(time.Millisecond)))
-
-	// Settings may have changed while queued: load them fresh.
-	failure := p.load(ctx)
 	if failure == nil {
 		d.StartRevision = p.server.CurrentRevision
 	}
@@ -138,6 +142,33 @@ func (p *pipeline) load(ctx context.Context) error {
 	}
 	p.mirror = p.m.repos.Mirror(p.project.Name, p.project.RepoURL, p.project.DeployKeyPrivate)
 	return nil
+}
+
+// failPaused ends a deployment whose project was paused while it waited:
+// it fails at the queue step and nothing else runs. Like a cancel while
+// queued, it sends no notification, since deployment.started never went
+// out.
+func (p *pipeline) failPaused(ctx context.Context) {
+	d, now := p.d, time.Now()
+	for i := range d.Steps {
+		s := &d.Steps[i]
+		if s.Name == StepQueue {
+			s.Status, s.FinishedAt, s.Message = store.StepFailed, now, ErrProjectPaused.Error()
+		} else {
+			s.Status = store.StepSkipped
+		}
+		_ = p.m.st.UpdateStep(context.WithoutCancel(ctx), d.ID, *s)
+	}
+	d.Status, d.FinishedAt, d.FailedStep, d.Error = store.StatusFailed, now, StepQueue, ErrProjectPaused.Error()
+	if err := p.m.st.UpdateDeployment(context.WithoutCancel(ctx), d); err != nil {
+		p.m.opts.Logger.Error("deploy: update deployment", "deployment", d.ID, "err", err)
+	}
+	p.logf("\n==> [%s] failed at queue: %s\n", stamp(now), d.Error)
+	if removed, err := p.m.st.PruneDeployments(context.WithoutCancel(ctx), d.ServerID, p.m.opts.Retention); err == nil {
+		RemoveLogs(p.m.opts.DataDir, removed)
+	}
+	p.m.opts.Logger.Info("deploy: project paused, queued deployment dropped", "deployment", d.ID,
+		"project", d.ProjectName, "server", d.ServerName)
 }
 
 func (p *pipeline) notifyStarted(ctx context.Context) (string, error) {

@@ -711,3 +711,55 @@ func TestReadLogOffsets(t *testing.T) {
 		t.Errorf("log mode = %o", info.Mode().Perm())
 	}
 }
+
+func TestPauseFailsQueuedDeployments(t *testing.T) {
+	h := newHarness(t, true)
+	h.updateServer(func(s *store.Server) {
+		s.BeforeCommands = []store.Command{{Name: "slow", Run: "sleep 0.5"}}
+	})
+	h.src.Write("app/index.php", "v1")
+	c1 := h.src.Commit("one")
+
+	running := h.enqueue("main")
+	queued := h.enqueue("main")
+	// Wait until the first one is past the queue.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		d, _ := h.st.GetDeployment(context.Background(), running.ID)
+		if stepStatus(d)[StepBefore] == store.StepRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p, err := h.st.GetProjectByID(context.Background(), h.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Paused, p.PausedReason = true, "maintenance"
+	if err := h.st.UpdateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+
+	// Past the queue: runs to the end.
+	expectSucceeded(t, h, h.wait(running.ID))
+	// Still queued when paused: fails as it would leave the queue.
+	dq := h.wait(queued.ID)
+	if dq.Status != store.StatusFailed || dq.FailedStep != StepQueue || dq.Error != "project paused" || dq.Cancelled {
+		t.Fatalf("queued = %s at %q: %q cancelled=%v", dq.Status, dq.FailedStep, dq.Error, dq.Cancelled)
+	}
+	for name, st := range stepStatus(dq) {
+		want := store.StepSkipped
+		if name == StepQueue {
+			want = store.StepFailed
+		}
+		if st != want {
+			t.Errorf("step %s = %s, want %s", name, st, want)
+		}
+	}
+	if !strings.Contains(h.log(dq.ID), "failed at queue: project paused") {
+		t.Errorf("log = %s", h.log(dq.ID))
+	}
+	if got := h.reloadServer().CurrentRevision; got != c1 {
+		t.Errorf("current revision = %q, want %q", got, c1)
+	}
+}
