@@ -1,6 +1,6 @@
 // Package notify delivers deployment events to outgoing webhooks, in two
 // formats: "generic" (a JSON document describing the deployment) and
-// "discord" (a one-line summary in {"content": ...}).
+// "discord" (an embed, see discord.go).
 //
 // Delivery is durable and asynchronous. Emitting an event stores one
 // delivery per matching notification (payload rendered once, so every
@@ -128,12 +128,16 @@ func (n *Dispatcher) Notify(ctx context.Context, event string, d *store.Deployme
 		_, _ = fmt.Fprintf(log, "notifications: could not load settings: %v\n", err)
 		return 0
 	}
+	repoURL := ""
+	if p, err := n.st.GetProjectByID(ctx, d.ProjectID); err == nil { // only for links
+		repoURL = p.RepoURL
+	}
 	queued := 0
 	for _, nt := range list {
 		if !slices.Contains(nt.Events, event) {
 			continue
 		}
-		body, err := Payload(nt.Format, event, d)
+		body, err := Payload(nt.Format, event, d, repoURL)
 		if err == nil {
 			err = n.st.CreateDelivery(ctx, &store.Delivery{UID: NewDeliveryID(), NotificationID: nt.ID,
 				DeploymentID: d.ID, Event: event, Payload: body})
@@ -179,7 +183,7 @@ func (n *Dispatcher) Test(ctx context.Context, nt *store.Notification) error {
 		StartRevision: "1111111111111111111111111111111111111111", EndRevision: "2222222222222222222222222222222222222222",
 		StartedAt: now.Add(-42 * time.Second), FinishedAt: now,
 	}
-	body, err := Payload(nt.Format, EventTest, sample)
+	body, err := Payload(nt.Format, EventTest, sample, "")
 	if err != nil {
 		return err
 	}
@@ -432,8 +436,9 @@ type GenericPayload struct {
 	Deployment GenericDeployment `json:"deployment"`
 }
 
-// Payload renders the request body for a format.
-func Payload(format, event string, d *store.Deployment) ([]byte, error) {
+// Payload renders the request body for a format. repoURL is the project's
+// git remote, used for links ("" = no links).
+func Payload(format, event string, d *store.Deployment, repoURL string) ([]byte, error) {
 	switch format {
 	case "generic":
 		g := GenericPayload{Event: event, Deployment: GenericDeployment{
@@ -447,47 +452,9 @@ func Payload(format, event string, d *store.Deployment) ([]byte, error) {
 		}
 		return json.Marshal(g)
 	case "discord":
-		return json.Marshal(map[string]any{
-			"content": Summary(event, d),
-			// Commit messages and errors end up in the text: never ping.
-			"allowed_mentions": map[string]any{"parse": []string{}},
-		})
+		return json.Marshal(discordPayload(event, d, repoURL))
 	}
 	return nil, fmt.Errorf("unknown notification format %q", format)
-}
-
-// Summary is the one-line text used for chat formats.
-func Summary(event string, d *store.Deployment) string {
-	where := fmt.Sprintf("**%s** to **%s**", d.ProjectName, d.ServerName)
-	by := d.Trigger
-	if d.TriggeredBy != "" {
-		by += " by " + d.TriggeredBy
-	}
-	rng := short(d.EndRevision)
-	if rng == "" {
-		rng = d.Revision
-	}
-	if d.StartRevision != "" && d.EndRevision != "" {
-		rng = short(d.StartRevision) + ".." + short(d.EndRevision)
-	}
-	switch event {
-	case "deployment.started":
-		return fmt.Sprintf("Deploying %s: %s (%s, #%d)", where, rng, by, d.ID)
-	case "deployment.succeeded":
-		return fmt.Sprintf("Deployed %s: %s in %s (#%d)", where, rng, duration(d), d.ID)
-	case "deployment.failed":
-		reason := d.Error
-		if d.Cancelled {
-			reason = "cancelled"
-		}
-		if len(reason) > 300 {
-			reason = reason[:300] + "..."
-		}
-		return fmt.Sprintf("Deploy of %s failed at %s: %s (#%d)", where, d.FailedStep, reason, d.ID)
-	case EventTest:
-		return fmt.Sprintf("ferry test notification: this webhook works (sample: deployed %s: %s)", where, rng)
-	}
-	return fmt.Sprintf("%s: %s (#%d)", event, where, d.ID)
 }
 
 func duration(d *store.Deployment) string {

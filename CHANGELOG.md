@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1 (2026-12-16)
+
+### Changed
+
+- **Discord notifications are embeds** instead of one line of text:
+  colored by outcome, with short revisions linked to the GitHub diff (for
+  github.com repos), duration, who triggered the deploy, and the failed
+  step and error when there is one. The `generic` format is unchanged.
+
 ## v0.3.0 (2026-12-10)
 
 Fast transfers. A deploy that changes one file no longer re-uploads every

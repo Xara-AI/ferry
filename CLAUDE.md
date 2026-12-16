@@ -313,7 +313,9 @@ finish). Events: `deployment.started`, `deployment.succeeded`,
 `deployment.failed`. `generic` payload:
 `{event, deployment: {id, project, server, status, start_revision,
 end_revision, trigger, started_at, finished_at, duration_ms, failed_step}}`.
-`discord` wraps a one-line summary in `{"content": ...}`. Delivery failures
+`discord` posts one embed (`internal/notify/discord.go`), colored by
+outcome; revisions link to GitHub's two-dot compare for github.com repos,
+built from owner/name only (never credentials in the URL). Delivery failures
 are logged on the deployment, never fail it.
 
 Notification details (M8): a new notification subscribes to all three
@@ -394,7 +396,7 @@ Decisions made while building it, where the spec left room:
   deploys store an empty `token`. The queued log line reads
   `(by <triggered_by>, token <token>)`, the token part only when it
   differs. The generic payload gains `triggered_by`; the discord
-  `deployment.started` text already named it.
+  message already named it.
 - **Isolated builds** (`internal/buildbox`). One container per
   deployment, started with `run -d` (main process: a `sh` sleep loop, so
   any image with a shell works), commands via `exec --workdir /build ...

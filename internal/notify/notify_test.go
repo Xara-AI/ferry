@@ -234,12 +234,10 @@ func TestNotify_QueuesThenDelivers(t *testing.T) {
 			t.Errorf("generic payload misses %s", k)
 		}
 	}
-	var dc struct {
-		Content         string         `json:"content"`
-		AllowedMentions map[string]any `json:"allowed_mentions"`
-	}
+	var dc discordMessage
 	_ = json.Unmarshal(discord.body(0), &dc)
-	if !strings.HasPrefix(dc.Content, "Deployed **xara** to **production**: aaaaaaa..bbbbbbb in 3s (#") || dc.AllowedMentions == nil {
+	if len(dc.Embeds) != 1 || dc.Embeds[0].Title != "✅ Deployed xara to production" ||
+		!strings.Contains(string(discord.body(0)), `"allowed_mentions":{"parse":[]}`) {
 		t.Errorf("discord = %s", discord.body(0))
 	}
 	d := e.deliveries(ng)[0]
@@ -450,16 +448,8 @@ func TestTest(t *testing.T) {
 	}
 }
 
-func TestSummary(t *testing.T) {
-	d := &store.Deployment{ID: 3, ProjectName: "p", ServerName: "s", Trigger: "manual", TriggeredBy: "ci", Revision: "main"}
-	if got := Summary("deployment.started", d); got != "Deploying **p** to **s**: main (manual by ci, #3)" {
-		t.Errorf("started = %q", got)
-	}
-	d.FailedStep, d.Cancelled = "build", true
-	if got := Summary("deployment.failed", d); got != "Deploy of **p** to **s** failed at build: cancelled (#3)" {
-		t.Errorf("failed = %q", got)
-	}
-	if _, err := Payload("slack", "x", d); err == nil {
+func TestPayload_UnknownFormat(t *testing.T) {
+	if _, err := Payload("slack", "x", &store.Deployment{}, ""); err == nil {
 		t.Error("unknown format accepted")
 	}
 }

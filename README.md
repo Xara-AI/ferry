@@ -495,7 +495,9 @@ POST   /v1/deliveries/{id}/redeliver                  send a stored delivery aga
    "started_at": "...", "finished_at": "...", "duration_ms": 41873, "failed_step": ""}}
   ```
 
-- `discord` posts `{"content": "Deployed **site** to **production**: 4f2c1a9..9b0e7d2 in 42s (#12)"}`.
+- `discord` posts an embed, colored by outcome: what was deployed where,
+  the revisions (linked to the diff for github.com repos), duration, who
+  triggered it, and the failed step and error when it failed.
 
 #### Delivery
 
